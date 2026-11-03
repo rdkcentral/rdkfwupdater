@@ -45,6 +45,10 @@ public:
 
 MockDownloadFileOps* global_mockdownloadfileops_ptr;
 
+#ifndef GTEST_BASIC
+std::function<int(const RdkUpgradeContext_t*, void**, int*)> upgradeRequestTestHandler;
+#endif
+
 extern "C" {
     int downloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl) {
         return global_mockdownloadfileops_ptr->downloadFile(context->server_type, context->artifactLocationUrl, context->dwlloc, context->pPostFields, httpCode);
