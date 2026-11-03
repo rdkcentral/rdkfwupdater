@@ -1262,6 +1262,23 @@ TEST_F(RdkFwupdateMgrMainFlowTest, XconfUnsafeFilenameRejectedBeforeUpgrade) {
     global_mockexternal_ptr = previousMock;
 }
 
+TEST_F(RdkFwupdateMgrMainFlowTest, AppendDownloadedVersion_ExactFitAndRejectsOverflow) {
+    char buffer[12] = {};
+    size_t length = 0;
+
+    ASSERT_TRUE(appendDownloadedVersion(buffer, sizeof(buffer), &length, "a"));
+    EXPECT_EQ(length, 5u);
+    EXPECT_STREQ(buffer, "a.tgz");
+
+    ASSERT_TRUE(appendDownloadedVersion(buffer, sizeof(buffer), &length, "b"));
+    EXPECT_EQ(length, 11u);
+    EXPECT_STREQ(buffer, "a.tgz,b.tgz");
+
+    EXPECT_FALSE(appendDownloadedVersion(buffer, sizeof(buffer), &length, "c"));
+    EXPECT_EQ(length, 11u);
+    EXPECT_STREQ(buffer, "a.tgz,b.tgz");
+}
+
 TEST_F(RdkFwupdateMgrMainFlowTest, GetOPTOUTValue_NullFile_ReturnsError) {
     EXPECT_EQ(getOPTOUTValue(NULL), -1);
 }
