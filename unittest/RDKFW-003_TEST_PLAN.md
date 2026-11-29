@@ -17,6 +17,7 @@ Expected checks:
 - Raw JSON PCI filename at/over `cloudFWFile` capacity is rejected.
 - Raw JSON PDRI filename at/over `cloudPDRIVersion` capacity is rejected.
 - Raw JSON legacy peripheral list and Direct CDN peripheral filename at/over `peripheralFirmwares` capacity are rejected.
+- Legacy peripheral lists of 255 bytes are rejected before the CLI/daemon append their comma; a 254-byte list can append comma plus NUL exactly within the 256-byte response field.
 - Oversized values fail before the parser emits peripheral telemetry.
 - The CLI and daemon reject otherwise-valid PCI names when the final path would not fit `FileDwnl_t.pathname` (128 bytes).
 - Direct CDN PCI and peripheral artifacts also fail before either downloader is called when the final path cannot fit.
@@ -30,6 +31,7 @@ Use a disposable VM with mock XConf. Start from a valid, eligible baseline respo
 1. `firmwareFilename` exactly at the JSON destination capacity and one byte beyond.
 2. `additionalFwVerInfo` exactly at capacity and one byte beyond, with a valid PCI filename.
 3. Legacy `remCtrl*` value list at capacity and beyond.
+	- Specifically test 254 characters (delimiter fits) and 255 characters (reject before caller appends delimiter).
 4. Direct CDN `remCtrl` product value at capacity and beyond, with a valid product URL.
 5. A valid basename whose configured directory plus basename reaches/exceeds the 128-byte download pathname limit.
 6. A valid control response after each negative case.

@@ -344,8 +344,9 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
                 /* Legacy mode combines all remCtrl values into one bounded field. */
                 filenameLength = GetJsonValContaining(pJson, "remCtrl", pResponse->peripheralFirmwares,
                                                       sizeof(pResponse->peripheralFirmwares));
-                if (filenameLength >= sizeof(pResponse->peripheralFirmwares)) {
-                    SWLOG_ERROR("getXconfRespData: peripheral firmware list exceeds response field capacity\n");
+                /* The legacy caller appends a comma, so reserve that byte plus NUL here. */
+                if (filenameLength >= sizeof(pResponse->peripheralFirmwares) - 1) {
+                    SWLOG_ERROR("getXconfRespData: peripheral firmware list leaves no room for delimiter\n");
                     FreeJson(pJson);
                     return -1;
                 }
