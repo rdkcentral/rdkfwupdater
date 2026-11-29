@@ -172,6 +172,23 @@ static inline bool appendDownloadedVersion(char *buffer, size_t capacity, size_t
     return true;
 }
 
+/* Append the legacy peripheral-list delimiter only when comma and NUL both fit. */
+static inline bool appendPeripheralListDelimiter(char *list, size_t capacity)
+{
+    size_t length;
+
+    if (list == NULL || capacity < 2) {
+        return false;
+    }
+    length = strnlen(list, capacity);
+    if (length == 0 || length >= capacity - 1) {
+        return false;
+    }
+    list[length] = ',';
+    list[length + 1] = '\0';
+    return true;
+}
+
 //TLS values and timeouts
 //#define CURL_TLS_TIMEOUT 7200L
 #define TLS "--tlsv1.2"

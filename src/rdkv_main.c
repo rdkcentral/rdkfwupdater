@@ -899,11 +899,17 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
         pdri_curl_code = 0;
     }
     if ((0 == (filePresentCheck("/etc/os-release"))) && (*pResponse->peripheralFirmwares != 0)) {
-        strncat(pResponse->peripheralFirmwares, ",", sizeof(pResponse->peripheralFirmwares) - 1);
-        pResponse->peripheralFirmwares[sizeof(pResponse->peripheralFirmwares) - 1] = '\0';
-	SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n", pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
-        peripheral_curl_code = peripheral_firmware_dndl( pResponse->cloudFWLocation, pResponse->peripheralFirmwares );
-        SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        if (!appendPeripheralListDelimiter(pResponse->peripheralFirmwares,
+                                           sizeof(pResponse->peripheralFirmwares))) {
+            SWLOG_ERROR("%s: peripheral firmware list has no room for delimiter; skipping\n", __FUNCTION__);
+            peripheral_curl_code = -1;
+        } else {
+            SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n",
+                       pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
+            peripheral_curl_code = peripheral_firmware_dndl(pResponse->cloudFWLocation,
+                                                             pResponse->peripheralFirmwares);
+            SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        }
     } else {
         SWLOG_INFO("Skipping Peripheral Download\n");
     }

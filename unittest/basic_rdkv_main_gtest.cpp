@@ -127,6 +127,23 @@ TEST(XconfFilenameSecurityTest, RejectsUnsafeNamesBeforeAnyTransfer) {
     global_mockdownloadfileops_ptr = nullptr;
 }
 
+TEST(XconfFilenameSecurityTest, PeripheralDelimiterRequiresRoomForCommaAndNul) {
+    char exactFit[256];
+    memset(exactFit, 'A', sizeof(exactFit));
+    exactFit[254] = '\0';
+    ASSERT_TRUE(appendPeripheralListDelimiter(exactFit, sizeof(exactFit)));
+    EXPECT_EQ(strlen(exactFit), 255u);
+    EXPECT_EQ(exactFit[254], ',');
+    EXPECT_EQ(exactFit[255], '\0');
+
+    char noRoom[256];
+    memset(noRoom, 'B', sizeof(noRoom));
+    noRoom[255] = '\0';
+    const std::string before(noRoom);
+    EXPECT_FALSE(appendPeripheralListDelimiter(noRoom, sizeof(noRoom)));
+    EXPECT_EQ(std::string(noRoom), before);
+}
+
 TEST(XconfFilenameSecurityTest, DirectCdnPeripheralRejectedBeforeUpgradeOrTransfer) {
     NiceMock<MockExternal> external;
     NiceMock<DeviceUtilsMock> device;
@@ -2403,6 +2420,21 @@ TEST(DirectCDNParsingTest, RejectsTruncatedLegacyPeripheralListFromRawJson)
     const std::string tooLongPeripheral(sizeof(((XCONFRES *)0)->peripheralFirmwares), 'A');
     std::string json = "{\"firmwareFilename\":\"ABCD_image.bin\",\"remCtrlProduct\":\"" +
                        tooLongPeripheral + "\"}";
+    XCONFRES response = {};
+    EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
+TEST(DirectCDNParsingTest, RejectsLegacyPeripheralListWithoutRoomForCallerDelimiter)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+    const std::string maxStoredValue(sizeof(((XCONFRES *)0)->peripheralFirmwares) - 1, 'A');
+    std::string json = "{\"firmwareFilename\":\"ABCD_image.bin\",\"remCtrlProduct\":\"" +
+                       maxStoredValue + "\"}";
     XCONFRES response = {};
     EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
     g_DeviceUtilsMock = previous;
