@@ -95,6 +95,8 @@ typedef struct deviceproperty DeviceProperty_t;
 #define MIN_BUFF_SIZE1 32
 #define SMALL_SIZE_BUFF 8
 #define DWNL_PATH_FILE_LEN 128
+#define FLASH_HEADER_PATH_CAPACITY 128
+#define FIRMWARE_CLEANUP_PATH_MAX (FLASH_HEADER_PATH_CAPACITY - sizeof(".header"))
 
 static inline bool isFirmwareCleanupPathValid(const char *path, const char *directory)
 {
@@ -104,7 +106,7 @@ static inline bool isFirmwareCleanupPathValid(const char *path, const char *dire
     if (path == NULL || directory == NULL || directory[0] != '/') return false;
     directoryLength = strnlen(directory, MAX_BUFF_SIZE);
     pathLength = strnlen(path, DWNL_PATH_FILE_LEN);
-    if (directoryLength == MAX_BUFF_SIZE || pathLength == DWNL_PATH_FILE_LEN) return false;
+    if (directoryLength == MAX_BUFF_SIZE || pathLength > FIRMWARE_CLEANUP_PATH_MAX) return false;
     while (directoryLength > 1 && directory[directoryLength - 1] == '/') --directoryLength;
     if (directoryLength <= 1 || pathLength <= directoryLength + 1 ||
         strncmp(path, directory, directoryLength) != 0 || path[directoryLength] != '/') return false;
