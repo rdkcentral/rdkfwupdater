@@ -162,6 +162,42 @@ else
 fi
 
 
+# ========================================
+# PHASE 4: XCONF Request Buffer Overflow Tests
+# ========================================
+
+echo ""
+echo "=========================================="
+echo "[Phase 4] XCONF Request Buffer Overflow Tests"
+echo "=========================================="
+
+echo "Compiling XCONF request probe..."
+
+if ! cc -std=c11 -Wall -Wextra -Werror -shared -fPIC \
+    $(pkg-config --cflags libcurl) \
+    test/functional-tests/tests/xconf_request_probe.c \
+    -ldl \
+    -o xconf_request_probe.so; then
+    echo "ERROR: Failed to compile XCONF request probe"
+    exit 1
+fi
+
+export RDKFW_REQUEST_PROBE="${top_srcdir}/xconf_request_probe.so"
+export RDKFW_REQUEST_BINARY="/usr/local/bin/rdkvfwupgrader"
+export LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}"
+
+echo "Running XCONF request overflow tests..."
+
+if ! pytest -vv -s \
+    test/functional-tests/tests/test_xconf_request_overflow.py \
+    --junitxml="$RESULT_DIR/rdkfw005_overflow_l2.xml"; then
+    echo "ERROR: XCONF request overflow L2 tests failed"
+    exit 1
+fi
+
+echo "XCONF request overflow L2 tests passed."
+
+
 
 echo ""
 echo "=========================================="

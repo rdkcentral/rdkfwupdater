@@ -30,7 +30,7 @@ size_t GetOsClass(char *output, size_t capacity) { return metadata(output, capac
 size_t GetAccountID(char *output, size_t capacity) { return metadata(output, capacity, "lab-account"); }
 size_t GetServURL(char *output, size_t capacity)
 {
-    const char *url = "https://127.0.0.1:9/xconf-request-test";
+    const char *url = "https://mockxconf:50052/firmwareupdate/getfirmwaredata";
     if (capacity <= strlen(url)) { abort(); }
     strcpy(output, url);
     return strlen(url);
@@ -84,7 +84,16 @@ size_t createJsonString(char *output, size_t capacity)
 /* Never send traffic: the control records transport entry, the overflow must not enter it. */
 CURLcode curl_easy_perform(CURL *handle)
 {
-    (void)handle;
-    fprintf(stderr, "REQUEST_PROBE transport\n");
+	 char *url = NULL;
+
+    CURLcode info_rc = curl_easy_getinfo(
+        handle, CURLINFO_EFFECTIVE_URL, &url);
+
+    if (info_rc == CURLE_OK && url &&
+        strstr(url, "/firmwareupdate/getfirmwaredata")) {
+        fprintf(stderr, "REQUEST_PROBE xconf_transport url=%s\n", url);
+    }
+
+    /* Prevent actual network activity during this test. */
     return CURLE_COULDNT_CONNECT;
 }
