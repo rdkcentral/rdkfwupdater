@@ -109,6 +109,8 @@ static inline bool isFirmwareCleanupPathValid(const char *path, const char *dire
     if (directoryLength <= 1 || pathLength <= directoryLength + 1 ||
         strncmp(path, directory, directoryLength) != 0 || path[directoryLength] != '/') return false;
     name = path + directoryLength + 1;
+    while (*name == '/') ++name;
+    if (*name == '\0') return false;
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
     return strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == strlen(name);
 }
