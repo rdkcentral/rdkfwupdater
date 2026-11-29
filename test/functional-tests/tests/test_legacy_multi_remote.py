@@ -207,11 +207,17 @@ def assert_archive(name, payload):
 
 def assert_handoff_if_available(evidence, names):
     has_iarm = "current event=PeripheralUpgradeEvent" in evidence
-    if os.environ.get("RDKFW_REQUIRE_REMOTE_EVENT") == "1":
+    require_iarm = os.environ.get("RDKFW_REQUIRE_REMOTE_EVENT") == "1"
+    if require_iarm:
         assert has_iarm, "IARM PeripheralUpgradeEvent is required for this run: " + evidence
     if has_iarm:
         payloads = re.findall(r"event_status = /opt/CDL:([^\s]+)", evidence)
         assert names in payloads, evidence
+        has_successful_call = re.search(r"IARM_Bus_Call result\s*=\s*0\b", evidence)
+        if require_iarm:
+            assert has_successful_call, "Control Manager IARM call did not report success: " + evidence
+        elif not has_successful_call:
+            print("Control Manager IARM call success not confirmed; physical remote OTA is NOT verified")
     else:
         print("IARM handoff not exposed by this build; physical remote OTA is NOT verified")
 
