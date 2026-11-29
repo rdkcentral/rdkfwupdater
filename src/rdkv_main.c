@@ -950,6 +950,7 @@ static int MakeXconfComms( XCONFRES *pResponse, int server_type, int *pHttp_code
 
                     if (len == XCONF_REQUEST_BUILD_FAILED || len >= JSON_STR_LEN) {
                         SWLOG_ERROR("MakeXconfComms: failed to construct XConf request\n");
+                        eventManager(FW_STATE_EVENT, FW_STATE_FAILED);
                         free(pServURL);
                         free(pJSONStr);
                         free(DwnLoc.pvOut);
