@@ -75,6 +75,7 @@ extern "C" {
     int downloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl);
     int checkTriggerUpgrade(XCONFRES *response, const char *model_num, int upgrade_type);
     int processLegacyXconfResponse(XCONFRES *response, int *json_result);
+    int getPeripheralProduct(char *buffer, size_t buffer_size);
     int DirectCDNDownload(XCONFRES *response, char *cur_img_name, DeviceProperty_t *device_info, int server_type, int *pHttp_code);
     void setForceStop(int value);
     T2ERROR t2_event_s(char* marker, char* value);
@@ -147,6 +148,31 @@ TEST(XconfFilenameSecurityTest, DirectCdnPeripheralRejectedBeforeUpgradeOrTransf
     EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", PERIPHERAL_UPGRADE), -1);
     global_mockexternal_ptr = previous_external;
     g_DeviceUtilsMock = previous_device;
+    global_mockdownloadfileops_ptr = previous_downloads;
+}
+
+TEST(XconfFilenameSecurityTest, LegacyPciPathTooLongForDownloaderIsRejectedBeforeTransfer) {
+    MockExternal external;
+    MockDownloadFileOps downloads;
+    auto *previous_external = global_mockexternal_ptr;
+    auto *previous_downloads = global_mockdownloadfileops_ptr;
+    global_mockexternal_ptr = &external;
+    global_mockdownloadfileops_ptr = &downloads;
+    snprintf(device_info.difw_path, sizeof(device_info.difw_path), "%s", "/tmp");
+    snprintf(device_info.maint_status, sizeof(device_info.maint_status), "%s", "false");
+
+    XCONFRES response = {};
+    snprintf(response.cloudFWVersion, sizeof(response.cloudFWVersion), "%s", "ABCD_next");
+    memset(response.cloudFWFile, 'A', sizeof(response.cloudFWFile) - 1);
+    response.cloudFWFile[sizeof(response.cloudFWFile) - 1] = '\0';
+
+    EXPECT_CALL(external, isUpgradeInProgress()).WillOnce(Return(false));
+    EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).WillOnce(Return(true));
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", LEGACY_ALL_UPGRADE), -1);
+
+    global_mockexternal_ptr = previous_external;
     global_mockdownloadfileops_ptr = previous_downloads;
 }
 
@@ -2127,6 +2153,60 @@ TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_ParsesPerArtifactURLs)
     g_DeviceUtilsMock = nullptr;
 }
 
+TEST(DirectCDNParsingTest, RejectsTruncatedFirmwareAndPDRIFilenamesFromRawJson)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+
+    const std::string tooLongPci(sizeof(((XCONFRES *)0)->cloudFWFile), 'A');
+    std::string pciJson = "{\"firmwareFilename\":\"" + tooLongPci + "\"}";
+    XCONFRES pciResponse = {};
+    EXPECT_EQ(getXconfRespData(&pciResponse, &pciJson[0]), -1);
+
+    const std::string tooLongPdri(sizeof(((XCONFRES *)0)->cloudPDRIVersion), 'A');
+    std::string pdriJson = "{\"firmwareFilename\":\"ABCD_image.bin\",\"additionalFwVerInfo\":\"" +
+                           tooLongPdri + "\"}";
+    XCONFRES pdriResponse = {};
+    EXPECT_EQ(getXconfRespData(&pdriResponse, &pdriJson[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
+TEST(DirectCDNParsingTest, RejectsTruncatedPeripheralNameFromRawJson)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(true));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+    char peripheralProduct[128] = {};
+    ASSERT_EQ(getPeripheralProduct(peripheralProduct, sizeof(peripheralProduct)), 0);
+    const std::string tooLongPeripheral(sizeof(((XCONFRES *)0)->peripheralFirmwares), 'A');
+    std::string json = "{\"firmwareFilename\":\"ABCD_image.bin\",\"" + std::string(peripheralProduct) +
+                       "\":\"" + tooLongPeripheral + "\",\"" + peripheralProduct +
+                       "_URL\":\"https://mock/remote.tgz\"}";
+    XCONFRES response = {};
+    EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
+TEST(DirectCDNParsingTest, RejectsTruncatedLegacyPeripheralListFromRawJson)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+    const std::string tooLongPeripheral(sizeof(((XCONFRES *)0)->peripheralFirmwares), 'A');
+    std::string json = "{\"firmwareFilename\":\"ABCD_image.bin\",\"remCtrlProduct\":\"" +
+                       tooLongPeripheral + "\"}";
+    XCONFRES response = {};
+    EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
 TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_Disabled_LegacyPath)
 {
     XCONFRES response;
@@ -2914,6 +2994,24 @@ protected:
         g_DeviceUtilsMock = &Deviceglobal;
     }
 };
+
+TEST_F(DirectCDNOrchestratorTest, RejectsArtifactDestinationsTooLongForDownloaderPathname) {
+    EXPECT_CALL(mockexternal, isUpgradeInProgress()).Times(2).WillRepeatedly(Return(false));
+    EXPECT_CALL(mockfileops, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(mockfileops, codebigdownloadFile(_, _, _, _, _)).Times(0);
+
+    XCONFRES pci = {};
+    snprintf(pci.firmwareUrl, sizeof(pci.firmwareUrl), "%s", "https://cdn.example.com/pci.bin");
+    memset(pci.cloudFWFile, 'A', sizeof(pci.cloudFWFile) - 1);
+    pci.cloudFWFile[sizeof(pci.cloudFWFile) - 1] = '\0';
+    EXPECT_EQ(checkTriggerUpgrade(&pci, "testModel", PCI_UPGRADE), -1);
+
+    XCONFRES peripheral = {};
+    snprintf(peripheral.remCtrlUrl, sizeof(peripheral.remCtrlUrl), "%s", "https://cdn.example.com/peripheral.tgz");
+    memset(peripheral.peripheralFirmwares, 'A', 127);
+    peripheral.peripheralFirmwares[127] = '\0';
+    EXPECT_EQ(checkTriggerUpgrade(&peripheral, "testModel", PERIPHERAL_UPGRADE), -1);
+}
 
 TEST_F(DirectCDNOrchestratorTest, HappyPath_AllArtifactsSucceed_ReturnsZero) {
     const char *xconf_json = "{"

@@ -95,6 +95,7 @@ typedef struct deviceproperty DeviceProperty_t;
 #define MIN_BUFF_SIZE1 32
 #define SMALL_SIZE_BUFF 8
 #define DWNL_PATH_FILE_LEN 128
+#define DOWNLOAD_PATHNAME_CAPACITY 128
 #define FIRMWARE_FILENAME_MAX_LENGTH 255
 
 /*
