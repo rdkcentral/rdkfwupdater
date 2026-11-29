@@ -558,6 +558,26 @@ TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_ValidNoPDRI_ReturnsZero) 
     global_mockexternal_ptr = nullptr;
 }
 
+TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_RejectsDestinationBeyondDownloaderPathCapacity) {
+    MockExternal mock;
+    global_mockexternal_ptr = &mock;
+    strncpy(device_info.maint_status, "false", sizeof(device_info.maint_status) - 1);
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
+    strncpy(cur_img_detail.cur_img_name, "old_image.bin", sizeof(cur_img_detail.cur_img_name) - 1);
+
+    XCONFRES response = {};
+    snprintf(response.cloudFWVersion, sizeof(response.cloudFWVersion), "%s", "ABCD_next");
+    memset(response.cloudFWFile, 'A', sizeof(response.cloudFWFile) - 1);
+    response.cloudFWFile[sizeof(response.cloudFWFile) - 1] = '\0';
+    snprintf(response.cloudFWLocation, sizeof(response.cloudFWLocation), "%s", "https://mock.example/images");
+    snprintf(response.cloudImmediateRebootFlag, sizeof(response.cloudImmediateRebootFlag), "%s", "false");
+
+    EXPECT_CALL(mock, isUpgradeInProgress()).WillOnce(Return(false));
+    EXPECT_CALL(mock, checkForValidPCIUpgrade(_, _, _, _)).WillOnce(Return(true));
+    EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", LEGACY_ALL_UPGRADE), -1);
+    global_mockexternal_ptr = nullptr;
+}
+
 TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_PDRIPathUsesUpgradeRequest) {
     MockExternal mock;
     global_mockexternal_ptr = &mock;

@@ -656,7 +656,11 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
             return -1;
         }
 
-        snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s", artifact_url);
+        int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s", artifact_url);
+        if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+            SWLOG_ERROR("%s: Direct CDN artifact URL is too long\n", __FUNCTION__);
+            return -1;
+        }
 
         /* PDRI filename normalization: ensure .bin suffix on local save path */
         if (upgrade_type == PDRI_UPGRADE && strstr(artifact_file, ".bin") == NULL) {
@@ -664,7 +668,7 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
         } else {
             pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, artifact_file);
         }
-        if (pathLength < 0 || (size_t)pathLength >= sizeof(dwlpath_filename)) {
+        if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
             SWLOG_ERROR("%s: artifact destination path is too long\n", __FUNCTION__);
             return -1;
         }
@@ -754,16 +758,23 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
                 }
 	        }
     	}
-        snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s",
+                              device_info.difw_path, pResponse->cloudFWFile);
+        if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+            SWLOG_ERROR("%s: PCI destination exceeds downloader pathname capacity\n", __FUNCTION__);
+            return -1;
+        }
+        int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                 pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+            SWLOG_ERROR("%s: PCI download URL is too long\n", __FUNCTION__);
+            return -1;
+        }
         SWLOG_INFO("imageHTTPURL=%s\n", imageHTTPURL);
         fp = fopen(DWNL_URL_VALUE, "w");
         if (fp != NULL) {
             fprintf(fp, "%s\n", imageHTTPURL);
             fclose(fp);
-        }
-	pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudFWFile);
-        if (pathLength < 0 || (size_t)pathLength >= sizeof(dwlpath_filename)) {
-            return -1;
         }
 	SWLOG_INFO("DWNL path with img name=%s\n", dwlpath_filename);
 	eraseFolderExceParamFile(device_info.difw_path, pResponse->cloudFWFile, pResponse->cloudPDRIVersion,device_info.model);
@@ -823,12 +834,18 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
                 snprintf( pResponse->cloudPDRIVersion + optout, sizeof(pResponse->cloudPDRIVersion) - optout, ".bin" ); // prevent buffer overflow
                 SWLOG_INFO("Added .bin in pdri image=%s\n", pResponse->cloudPDRIVersion);
             }
-            snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
-            SWLOG_INFO("pdri imageHTTPURL=%s\n", imageHTTPURL);
             pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudPDRIVersion);
-            if (pathLength < 0 || (size_t)pathLength >= sizeof(dwlpath_filename)) {
+            if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+                SWLOG_ERROR("%s: PDRI destination exceeds downloader pathname capacity\n", __FUNCTION__);
                 return -1;
             }
+            int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                     pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
+            if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+                SWLOG_ERROR("%s: PDRI download URL is too long\n", __FUNCTION__);
+                return -1;
+            }
+            SWLOG_INFO("pdri imageHTTPURL=%s\n", imageHTTPURL);
             SWLOG_INFO("pdri DWNL path with img name=%s\n", dwlpath_filename);
             if (true == valid_pci_status && pci_curl_code == 0) {
                 SWLOG_INFO("Adding a sleep of 30secs to avoid the PCI PDRI race condition during flashing\n");
