@@ -72,7 +72,7 @@ int flashImage(const char *server_url, const char *upgrade_file, const char *reb
     bool mediaclient = false;
     char *failureReason = NULL;
     char cpu_arch[8] = {0};
-    char headerinfofile[128] = {0};
+    char headerinfofile[FLASH_HEADER_PATH_CAPACITY] = {0};
     char difw_path[16] = {0};
     char *rflag = "0";
     char *uptype = "pci";

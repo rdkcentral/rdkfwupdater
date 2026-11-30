@@ -104,6 +104,30 @@ extern "C" {
     int chunkDownload(FileDwnl_t *pfile_dwnl, MtlsAuth_t *sec, unsigned int speed_limit, int *httpcode);
 }
 
+TEST(FirmwareCleanupSecurityTest, RejectsOutsideOrAmbiguousPaths) {
+    EXPECT_FALSE(isFirmwareCleanupPathValid("/opt/CDL/../canary", "/opt/CDL"));
+    EXPECT_FALSE(isFirmwareCleanupPathValid("/opt/CDL-other/canary", "/opt/CDL"));
+    EXPECT_FALSE(isFirmwareCleanupPathValid("/opt/CDL/nested/canary", "/opt/CDL"));
+    EXPECT_FALSE(isFirmwareCleanupPathValid("/tmp/canary", "/opt/CDL"));
+    EXPECT_FALSE(isFirmwareCleanupPathValid("/canary", "/"));
+    EXPECT_FALSE(isFirmwareCleanupPathValid(nullptr, "/opt/CDL"));
+}
+
+TEST(FirmwareCleanupSecurityTest, AcceptsDirectChildAndRejectsHeaderTruncation) {
+    EXPECT_TRUE(isFirmwareCleanupPathValid("/opt/CDL/ABCD-signed.bin", "/opt/CDL"));
+    EXPECT_TRUE(isFirmwareCleanupPathValid("/opt/CDL/remote_firmware_1.tgz", "/opt/CDL/"));
+    const std::string directory = "/opt/CDL/";
+    const std::string maxPath = directory + std::string(
+        FIRMWARE_CLEANUP_PATH_MAX - directory.size(), 'A');
+    EXPECT_EQ(maxPath.size(), FIRMWARE_CLEANUP_PATH_MAX);
+    EXPECT_TRUE(isFirmwareCleanupPathValid(maxPath.c_str(), "/opt/CDL"));
+    EXPECT_LT((maxPath + ".header").size(), FLASH_HEADER_PATH_CAPACITY);
+    const std::string headerTruncation = maxPath + "A";
+    EXPECT_FALSE(isFirmwareCleanupPathValid(headerTruncation.c_str(), "/opt/CDL"));
+    const std::string tooLong = "/opt/CDL/" + std::string(128, 'A');
+    EXPECT_FALSE(isFirmwareCleanupPathValid(tooLong.c_str(), "/opt/CDL"));
+}
+
 TEST(FirmwareFilenameSecurityTest, RejectsTraversalAndUnsafeCharacters) {
     const char* invalidNames[] = {nullptr, "", ".", "..", "../outside.bin", "/tmp/outside.bin",
         "nested/image.bin", "nested\\image.bin", "%2e%2e%2foutside.bin", "image?x=1", "image\n.bin"};
