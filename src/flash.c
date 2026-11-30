@@ -239,9 +239,10 @@ int flashImage(const char *server_url, const char *upgrade_file, const char *reb
          char *pXconfCheckNow = readXconfCheckNowValue();
          if (pXconfCheckNow == NULL) {
              SWLOG_ERROR("xconfCheckNow: allocation failed\n");
-             return ret;
+             
          }
-	 if (((strncmp(maint, "true", 4)) == 0) && (0 == (strncmp(reboot_flag, "true", 4))) && ((0 != strcasecmp("CANARY", pXconfCheckNow)) || (trigger_type != 3))) {
+	 if ((strncmp(maint, "true", 4) == 0) && (strncmp(reboot_flag, "true", 4) == 0) && ((pXconfCheckNow == NULL) || (strcasecmp("CANARY", pXconfCheckNow) != 0) ||
+     (trigger_type != 3))) {
              eventManager("MaintenanceMGR", MAINT_CRITICAL_UPDATE);
 	     SWLOG_INFO("Posting Critical update");
 	 }
