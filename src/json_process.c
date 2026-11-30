@@ -287,6 +287,7 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
 {
     JSON *pJson = NULL;
     int ret = -1;
+    size_t urlLength;
     if( pResponse != NULL )
     {
         pJson = ParseJsonStr( pJsonStr );
@@ -303,8 +304,18 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
             if (isDirectCDNEnabled()) {
                 /* Direct CDN mode: parse per-artifact URLs */
                 //TODO : Check the cases where we have multiple firmware images for the same model
-                GetJsonVal( pJson, "firmware_URL", pResponse->firmwareUrl, sizeof(pResponse->firmwareUrl) );
-                GetJsonVal( pJson, "additionalFwVerInfo_URL", pResponse->pdriUrl, sizeof(pResponse->pdriUrl) );
+                urlLength = GetJsonVal( pJson, "firmware_URL", pResponse->firmwareUrl, sizeof(pResponse->firmwareUrl) );
+                if (urlLength >= sizeof(pResponse->firmwareUrl)) {
+                    SWLOG_ERROR("getXconfRespData: firmware_URL exceeds response field capacity\n");
+                    FreeJson( pJson );
+                    return -1;
+                }
+                urlLength = GetJsonVal( pJson, "additionalFwVerInfo_URL", pResponse->pdriUrl, sizeof(pResponse->pdriUrl) );
+                if (urlLength >= sizeof(pResponse->pdriUrl)) {
+                    SWLOG_ERROR("getXconfRespData: additionalFwVerInfo_URL exceeds response field capacity\n");
+                    FreeJson( pJson );
+                    return -1;
+                }
 
                 /* Dynamic peripheral key */
                 char peripheral_product[128] = {0};
@@ -314,7 +325,12 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
                     snprintf(peripheral_product_url, sizeof(peripheral_product_url), "%s_URL", peripheral_product);
                     GetJsonVal( pJson, peripheral_product, pResponse->peripheralFirmwares, sizeof(pResponse->peripheralFirmwares) );
                     SWLOG_INFO("remctrl with buf %s= %s\n", peripheral_product, pResponse->peripheralFirmwares);
-                    GetJsonVal( pJson, peripheral_product_url, pResponse->remCtrlUrl, sizeof(pResponse->remCtrlUrl) );
+                    urlLength = GetJsonVal( pJson, peripheral_product_url, pResponse->remCtrlUrl, sizeof(pResponse->remCtrlUrl) );
+                    if (urlLength >= sizeof(pResponse->remCtrlUrl)) {
+                        SWLOG_ERROR("getXconfRespData: peripheral URL exceeds response field capacity\n");
+                        FreeJson( pJson );
+                        return -1;
+                    }
                     SWLOG_INFO("remctrl with buf url %s= %s\n", peripheral_product_url, pResponse->remCtrlUrl);
                 }
             } else {

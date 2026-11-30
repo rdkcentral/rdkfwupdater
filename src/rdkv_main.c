@@ -597,6 +597,8 @@ int buildDirectCdnArtifactPaths(const char *artifact_url, const char *directory,
 {
     int url_length;
     int path_length;
+    /* downloadFile() copies the path into FileDwnl_t.pathname, which is smaller than the caller's buffer. */
+    size_t path_capacity = path_buffer_size < DWNL_PATH_FILE_LEN ? path_buffer_size : DWNL_PATH_FILE_LEN;
 
     if (url_buffer != NULL && url_buffer_size > 0) {
         url_buffer[0] = '\0';
@@ -613,7 +615,7 @@ int buildDirectCdnArtifactPaths(const char *artifact_url, const char *directory,
     url_length = snprintf(url_buffer, url_buffer_size, "%s", artifact_url);
     path_length = snprintf(path_buffer, path_buffer_size, "%s/%s%s", directory, artifact_file, suffix);
     if (url_length < 0 || (size_t)url_length >= url_buffer_size ||
-        path_length < 0 || (size_t)path_length >= path_buffer_size) {
+        path_length < 0 || (size_t)path_length >= path_capacity) {
         url_buffer[0] = '\0';
         path_buffer[0] = '\0';
         return -1;

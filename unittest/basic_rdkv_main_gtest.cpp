@@ -1979,6 +1979,34 @@ TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_ParsesPerArtifactURLs)
     g_DeviceUtilsMock = nullptr;
 }
 
+/* GetJsonVal reports the full source length, so a value that fills the field must be rejected, not truncated. */
+TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_RejectsTruncatedUrls)
+{
+    DeviceUtilsMock localMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(true));
+
+    char product[128] = {0};
+    ASSERT_EQ(getPeripheralProduct(product, sizeof(product)), 0);
+    const std::string prefix = "https://cdn.example.com/";
+    const std::string fits(sizeof(((XCONFRES *)0)->firmwareUrl) - 1 - prefix.size(), 'A');
+    const std::string overflows(sizeof(((XCONFRES *)0)->firmwareUrl) - prefix.size(), 'A');
+    const std::string keys[] = {"firmware_URL", "additionalFwVerInfo_URL", std::string(product) + "_URL"};
+
+    for (const std::string &key : keys) {
+        XCONFRES accepted;
+        memset(&accepted, 0, sizeof(accepted));
+        std::string okJson = "{\"" + key + "\":\"" + prefix + fits + "\"}";
+        EXPECT_EQ(getXconfRespData(&accepted, &okJson[0]), 0) << key;
+
+        XCONFRES rejected;
+        memset(&rejected, 0, sizeof(rejected));
+        std::string badJson = "{\"" + key + "\":\"" + prefix + overflows + "\"}";
+        EXPECT_EQ(getXconfRespData(&rejected, &badJson[0]), -1) << key;
+    }
+    g_DeviceUtilsMock = &Deviceglobal;
+}
+
 TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_Disabled_LegacyPath)
 {
     XCONFRES response;
@@ -2815,6 +2843,26 @@ TEST(DirectCDNArtifactPathTest, RejectsDestinationTruncation) {
     char path_buffer[5];
 
     EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", "/d", "fw", "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), -1);
+    EXPECT_STREQ(url_buffer, "");
+    EXPECT_STREQ(path_buffer, "");
+}
+
+/* The destination is later copied into the 128-byte FileDwnl_t.pathname, so a larger caller buffer must not widen the limit. */
+TEST(DirectCDNArtifactPathTest, RejectsDestinationBeyondDownloaderPathname) {
+    char url_buffer[64];
+    char path_buffer[512];
+    const std::string directory = "/opt/CDL";
+    const std::string fits(DWNL_PATH_FILE_LEN - 1 - directory.size() - 1, 'A');
+    const std::string overflows = fits + "A";
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", directory.c_str(), fits.c_str(), "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), 0);
+    EXPECT_EQ(strlen(path_buffer), (size_t)DWNL_PATH_FILE_LEN - 1);
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", directory.c_str(), overflows.c_str(), "",
                                          url_buffer, sizeof(url_buffer),
                                          path_buffer, sizeof(path_buffer)), -1);
     EXPECT_STREQ(url_buffer, "");
