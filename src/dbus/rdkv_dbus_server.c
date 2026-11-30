@@ -50,6 +50,7 @@
 #include <time.h>
 #include <curl/curl.h>
 #include "rdkv_dbus_server.h"
+#include "rdkv_cdl.h"
 #include "rdkFwupdateMgr_handlers.h"
 #include "rdkv_cdl_log_wrapper.h"
 #include "rdkv_upgrade.h"  // For RdkUpgradeContext_t and rdkv_upgrade_request()
@@ -1047,13 +1048,13 @@ static void process_app_request(GDBusConnection *rdkv_conn_dbus,
 		}
 		
 		// 4. Validate firmware name (Scenario 3)
-		if (!firmware_name || strlen(firmware_name) == 0) {
-			SWLOG_ERROR("[DOWNLOADFIRMWARE] REJECTED: Invalid firmware name (NULL or empty)\n");
+		if (!isFirmwareFilenameValid(firmware_name)) {
+					   SWLOG_ERROR("[DOWNLOADFIRMWARE] REJECTED: Invalid firmware name (NULL or empty)\n");
 			g_dbus_method_invocation_return_value(resp_ctx,
 				g_variant_new("(sss)", 
 					"RDKFW_DWNL_FAILED",
 					"DWNL_ERROR",
-					"Invalid firmware name"));
+									   "Invalid firmware name"));
 			g_free(handler_id_str);
 			g_free(firmware_name);
 			g_free(download_url);
@@ -1814,7 +1815,8 @@ static void process_app_request(GDBusConnection *rdkv_conn_dbus,
 		 * The thread will free flash_ctx when it completes. Do NOT set to NULL to avoid
 		 * false positive "resource leak" warnings from Coverity on the NULL assignment. */
 		// flash_ctx is now owned by the worker thread and will be freed there
-	}
+	/* coverity[leaked_storage] - ownership of flash_ctx transfers to rdkfw_flash_worker_thread via g_thread_try_new; worker thread frees it on completion */
+		}
 
 	/* REGISTER PROCESS */
 	else if (g_strcmp0(rdkv_req_method, "RegisterProcess") == 0) {
@@ -2706,7 +2708,13 @@ static void rdkfw_download_worker(GTask *task, gpointer source_object,
         return;
     }
     
-    // ========== STEP 1.5: DETERMINE EFFECTIVE DOWNLOAD URL ==========
+	if (!isFirmwareFilenameValid(ctx->firmware_name)) {
+		SWLOG_ERROR("[DOWNLOAD_WORKER] Rejected unsafe firmware filename\n");
+		g_task_return_boolean(task, FALSE);
+		return;
+	}
+
+	// ========== STEP 1.5: DETERMINE EFFECTIVE DOWNLOAD URL ==========
     // If download_url is provided, use it
     // If download_url is NULL/empty, try to load from XConf cache
     
@@ -3169,14 +3177,17 @@ static void rdkfw_download_worker(GTask *task, gpointer source_object,
         /* coverity[leaked_storage] - False positive: g_thread_join() already freed the GThread.
          * Setting to NULL is defensive programming to prevent double-join. GLib documentation
          * confirms the thread handle is consumed by g_thread_join(). */
+        /* coverity[leaked_storage] - monitor_thread handle consumed by g_thread_join() above */
         monitor_thread = NULL;
-        
+            
         SWLOG_INFO("[DOWNLOAD_WORKER]  Progress monitor thread stopped cleanly\n");
-        
+            
         // CRITICAL FIX: monitor_ctx is cleaned up by the thread itself in its cleanup section
         // We MUST set it to NULL here to prevent double-free in error paths below
+        /* coverity[leaked_storage] - monitor_ctx ownership transferred to monitor thread;
+        the thread frees monitor_ctx and monitor_mutex in its cleanup section */
         monitor_ctx = NULL;
-        
+            
         // Note: monitor_mutex is also freed by the thread, no action needed here
     } else {
         SWLOG_DEBUG("[DOWNLOAD_WORKER] No monitor thread to stop (was not started)\n");
@@ -3316,11 +3327,7 @@ static void rdkfw_download_worker(GTask *task, gpointer source_object,
     SWLOG_INFO("====================DOWNLOAD WORKER THREAD FINISHED====================\n");
     
     g_task_return_boolean(task, TRUE);
-    // Free monitor context
-    if (monitor_ctx != NULL) {
-	    g_free(monitor_ctx);  // or free(monitor_ctx) depending on allocation
-}
-}
+    }
 
 /**
  * @brief GTask completion callback - cleans up after download completes
