@@ -2346,6 +2346,7 @@ TEST(DirectCDNBypassTest, DirectCDN_SuccessNoFallbackNeeded) {
  * When downloadFile returns 0 and HTTP 200, checkTriggerUpgrade returns success.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Success_ReturnsZero) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2387,6 +2388,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Success_ReturnsZero) {
  * Network connectivity issue (curl error 7) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_TransientCurlError_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2429,6 +2431,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_TransientCurlError_ReturnsRetryErr) {
  * CURLTIMEOUT (28) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Timeout_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2471,6 +2474,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Timeout_ReturnsRetryErr) {
  * CURL_LOW_BANDWIDTH (18) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_LowBandwidth_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2512,6 +2516,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_LowBandwidth_ReturnsRetryErr) {
  * Server-side Service Unavailable is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Http503_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2553,6 +2558,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Http503_ReturnsRetryErr) {
  * HTTP Not Found is classified as non-retryable permanent failure.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Http404_ReturnsPermanentFailure) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2622,6 +2628,7 @@ TEST(DirectCDNRetryTest, PerArtifact_EmptyFilename_SkipsAndReturnsZero) {
  * Validates PDRI path uses pdriUrl correctly.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_Success_ReturnsZero) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2663,6 +2670,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_Success_ReturnsZero) {
  * DNS resolution failure is classified as retryable for PDRI.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_TransientError_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3112,6 +3120,7 @@ TEST(LegacyPeripheralRouteTest, UpdatesContextRouteForInitialDownloadAndRetry) {
  * to the local save path.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenNoBinSuffix_AppendsBinToPath) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3156,6 +3165,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenNoBinSuffix_AppendsBinToPath) {
  * double-append (no .bin.bin in the local save path).
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenBinSuffixPresent_PathUnchanged) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3201,6 +3211,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenBinSuffixPresent_PathUnchanged) {
  * as retryable so the orchestrator can re-query XConf for fresh URLs.
  */
 TEST(DirectCDNRetryTest, PerArtifact_WhenHttp403Received_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
