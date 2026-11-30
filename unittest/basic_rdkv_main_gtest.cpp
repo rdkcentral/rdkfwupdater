@@ -126,6 +126,8 @@ TEST(FirmwareCleanupSecurityTest, AcceptsDirectChildAndRejectsHeaderTruncation) 
     EXPECT_FALSE(isFirmwareCleanupPathValid(headerTruncation.c_str(), "/opt/CDL"));
     const std::string tooLong = "/opt/CDL/" + std::string(128, 'A');
     EXPECT_FALSE(isFirmwareCleanupPathValid(tooLong.c_str(), "/opt/CDL"));
+}
+
 TEST(FirmwareFilenameSecurityTest, RejectsTraversalAndUnsafeCharacters) {
     const char* invalidNames[] = {nullptr, "", ".", "..", "../outside.bin", "/tmp/outside.bin",
         "nested/image.bin", "nested\\image.bin", "%2e%2e%2foutside.bin", "image?x=1", "image\n.bin"};
