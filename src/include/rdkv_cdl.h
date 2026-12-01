@@ -129,7 +129,19 @@ static inline bool isFirmwareFilenameValid(const char *name)
     return index <= FIRMWARE_FILENAME_MAX_LENGTH;
 }
 
-/* Opens a validated regular state file without following symlinks; creates mode 0600 and appends or truncates. */
+/**
+ * Open a trusted local state file for writing.
+ *
+ * A new file is created with mode 0600. Existing files are opened without
+ * following symlinks and accepted only if they are regular, owned by the
+ * effective user, singly linked, and not writable by group or others. In
+ * append mode existing contents are preserved; otherwise the file is truncated.
+ *
+ * @param path   Path to the state file.
+ * @param append If true, preserve existing contents and append; otherwise truncate.
+ * @return An open stream on success, or NULL if the path or file is not trusted
+ *         or the file cannot be opened.
+ */
 static inline FILE *openTrustedStateFile(const char *path, bool append)
 {
     struct stat info;
