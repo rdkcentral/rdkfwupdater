@@ -72,6 +72,16 @@ def _read_peripheral_l2_evidence():
     )
 
 
+def _manager_service_pid(bus):
+    dbus_proxy = bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus")
+    dbus_api = dbus.Interface(dbus_proxy, "org.freedesktop.DBus")
+    try:
+        owner = dbus_api.GetNameOwner(MANAGER_DBUS_SERVICE)
+    except dbus.DBusException:
+        return None
+    return int(dbus_api.GetConnectionUnixProcessID(owner))
+
+
 @pytest.mark.run(order=19)
 @pytest.mark.parametrize(
     ("tokens", "expected_record", "expected_error", "peripheral_call"),
@@ -183,6 +193,10 @@ def test_manager_check_for_update_rejects_truncated_peripheral_list_l2(
 ):
     binary = shutil.which("rdkFwupdateMgr")
     assert binary, "Required L2 binary not found: rdkFwupdateMgr"
+    bus = dbus.SystemBus()
+    existing_pid = _manager_service_pid(bus)
+    if existing_pid is not None:
+        pytest.skip(f"Manager D-Bus service already owned by pid {existing_pid}; refusing to interfere")
     marker = Path("/tmp/rdkfw013_peripheral_probe.marker")
     paths = [
         Path("/etc/device.properties"), Path(SWUPDATE_CONF_FILE),
@@ -194,6 +208,7 @@ def test_manager_check_for_update_rejects_truncated_peripheral_list_l2(
         Path("/tmp/DIFD.pid"), Path("/tmp/xconf_response_thunder.txt"),
         Path("/tmp/xconf_httpcode_thunder.txt"), Path("/tmp/.xconfssrdownloadurl"),
         Path("/tmp/.xconfRdmCatalogueVersion"), Path("/opt/xconf_curl_httpcode"),
+        Path("/tmp/downloaded_peripheral_versions.txt"),
         Path("/tmp/device_initiated_rcdl_in_progress"),
         Path("/tmp/.lastdirectfail_cdl"), Path("/tmp/.lastcodebigfail_cdl"),
         Path("/tmp/route_available"), Path("/tmp/stt_received"),
@@ -213,6 +228,7 @@ def test_manager_check_for_update_rejects_truncated_peripheral_list_l2(
             "ESTB_INTERFACE=eth0\nPDRI_ENABLED=false\n"
         )
         Path("/tmp/DIFD.pid").unlink(missing_ok=True)
+        Path("/tmp/downloaded_peripheral_versions.txt").unlink(missing_ok=True)
         marker.unlink(missing_ok=True)
         for path in (Path("/opt/logs/swupdate.txt.0"), Path("/opt/logs/swupdate.txt")):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,7 +254,13 @@ def test_manager_check_for_update_rejects_truncated_peripheral_list_l2(
             if process.poll() is not None:
                 pytest.fail(f"{binary} exited before D-Bus startup: {process.returncode}")
             try:
-                bus = dbus.SystemBus()
+                owner_pid = _manager_service_pid(bus)
+                if owner_pid is None:
+                    time.sleep(0.25)
+                    continue
+                assert owner_pid == process.pid, (
+                    f"D-Bus service is owned by pid {owner_pid}, expected test process {process.pid}"
+                )
                 proxy = bus.get_object(MANAGER_DBUS_SERVICE, MANAGER_DBUS_OBJECT)
                 api = dbus.Interface(proxy, MANAGER_DBUS_INTERFACE)
                 registration = api.RegisterProcess("RDKFW013L2", "1.0")
@@ -266,6 +288,7 @@ def test_manager_check_for_update_rejects_truncated_peripheral_list_l2(
         assert expected_error in evidence, evidence
         assert "Triggering Peripheral Download" not in evidence, evidence
         assert not Path("/tmp/downloaded_peripheral_versions.txt").exists(), evidence
+        assert process.poll() is None, f"Manager daemon exited after parser rejection: {process.returncode}\n{evidence}"
     finally:
         if process is not None and process.poll() is None:
             process.terminate()
