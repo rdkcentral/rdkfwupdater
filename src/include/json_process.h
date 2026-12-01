@@ -43,6 +43,8 @@ typedef struct xconf_response {
     char pdriUrl[CLD_URL_MAX_LEN];
 } XCONFRES;
 
+#define XCONF_PERIPHERAL_FIRMWARES_CAPACITY (sizeof(((XCONFRES *)0)->peripheralFirmwares))
+
 int processJsonResponse(XCONFRES *response, const char *myfwversion, const char *model, const char *maint);
 int getXconfRespData(XCONFRES *pResponse, char *pJsonStr);
 size_t createJsonString(char *pPostFieldOut, size_t szPostFieldOut);

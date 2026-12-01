@@ -449,10 +449,14 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
     char cTmpCurVerBuf[sizeof(cCurVerBuf)];
     char cTmpPrevVerBuf[sizeof(cCurVerBuf)];
     bool bTriggerDL;
+    size_t peripheralListLength;
 
 
-    if (pCloudFWLocation == NULL || pPeripheralFirmwares == NULL ||
-        strnlen(pPeripheralFirmwares, 960) >= 960) {
+    if (pCloudFWLocation == NULL || pPeripheralFirmwares == NULL) {
+        return -1;
+    }
+    peripheralListLength = strnlen(pPeripheralFirmwares, XCONF_PERIPHERAL_FIRMWARES_CAPACITY);
+    if (peripheralListLength >= XCONF_PERIPHERAL_FIRMWARES_CAPACITY) {
         return -1;
     }
     SWLOG_INFO( "%s: pPeripheralFirmwares = %s\n", __FUNCTION__, pPeripheralFirmwares );
@@ -463,7 +467,7 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
         SWLOG_INFO( "%s: PrevDownload Versions = %s\n", __FUNCTION__, pPrevDlVers  );
     }
 
-    szLen = strnlen( pPeripheralFirmwares, 959 ) + 1;       // 959 is just some sort of arbitrary limit
+    szLen = peripheralListLength + 1;
     pPeriphFW = malloc( szLen );    // make room for a copy of input arg plus NULL byte
     if( pPeriphFW != NULL )
     {
