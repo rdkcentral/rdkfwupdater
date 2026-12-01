@@ -23,6 +23,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <errno.h>
 
 /* Forward declarations for types that may not be available in all contexts */
 typedef struct filedwnl FileDwnl_t;
@@ -124,6 +127,51 @@ static inline bool isFirmwareFilenameValid(const char *name)
         }
     }
     return index <= FIRMWARE_FILENAME_MAX_LENGTH;
+}
+
+/**
+ * Open a trusted local state file for writing.
+ *
+ * A new file is created with mode 0600. Existing files are opened without
+ * following symlinks and accepted only if they are regular, owned by the
+ * effective user, singly linked, and not writable by group or others. In
+ * append mode existing contents are preserved; otherwise the file is truncated.
+ *
+ * @param path   Path to the state file.
+ * @param append If true, preserve existing contents and append; otherwise truncate.
+ * @return An open stream on success, or NULL if the path or file is not trusted
+ *         or the file cannot be opened.
+ */
+static inline FILE *openTrustedStateFile(const char *path, bool append)
+{
+    struct stat info;
+    int descriptor;
+    FILE *stream;
+    int flags = O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+    if (path == NULL) return NULL;
+    if (append) flags |= O_APPEND;
+    descriptor = open(path, flags | O_CREAT | O_EXCL, 0600);
+    if (descriptor < 0 && errno == EEXIST) {
+        descriptor = open(path, flags);
+    }
+    if (descriptor < 0) return NULL;
+    if (fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_uid != geteuid() || info.st_nlink != 1 ||
+        (info.st_mode & (S_IWGRP | S_IWOTH)) ||
+        (!append && ftruncate(descriptor, 0) != 0)) {
+        close(descriptor);
+        return NULL;
+    }
+    stream = fdopen(descriptor, append ? "a" : "w");
+    if (stream == NULL) close(descriptor);
+    return stream;
+}
+
+static inline bool createTrustedStateFlag(const char *path)
+{
+    FILE *stream = openTrustedStateFile(path, false);
+    if (stream == NULL) return false;
+    return fclose(stream) == 0;
 }
 
 //TLS values and timeouts
