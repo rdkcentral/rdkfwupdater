@@ -129,6 +129,7 @@ static inline bool isFirmwareFilenameValid(const char *name)
     return index <= FIRMWARE_FILENAME_MAX_LENGTH;
 }
 
+/* Opens a validated regular state file without following symlinks; creates mode 0600 and appends or truncates. */
 static inline FILE *openTrustedStateFile(const char *path, bool append)
 {
     struct stat info;
