@@ -1337,10 +1337,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (ret_curl_code == RDKV_UPGRADE_ERROR_STATE_RED) {
-        FILE *state_red_fp = fopen(STATEREDFLAG, "w");
-        if (state_red_fp != NULL) {
-            fclose(state_red_fp);
-        } else {
+        if (!createTrustedStateFlag(STATEREDFLAG)) {
             SWLOG_ERROR("%s: failed to create %s\n", __FUNCTION__, STATEREDFLAG);
         }
     }
