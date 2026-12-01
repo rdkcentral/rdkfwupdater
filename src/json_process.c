@@ -319,7 +319,14 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
                 }
             } else {
                 /* Legacy mode: use containing-match for peripheral */
-                GetJsonValContaining( pJson, "remCtrl", pResponse->peripheralFirmwares, sizeof(pResponse->peripheralFirmwares) );
+                size_t peripheralLength = GetJsonValContaining(
+                    pJson, "remCtrl", pResponse->peripheralFirmwares,
+                    sizeof(pResponse->peripheralFirmwares));
+                if (peripheralLength >= sizeof(pResponse->peripheralFirmwares) - 1) {
+                    SWLOG_ERROR("getXconfRespData: peripheral firmware list leaves no room for caller delimiter\n");
+                    FreeJson(pJson);
+                    return -1;
+                }
             }
 
             t2ValNotify("SYST_INFO_PRXR_Ver_split", pResponse->peripheralFirmwares);

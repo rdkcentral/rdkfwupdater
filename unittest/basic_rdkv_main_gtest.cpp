@@ -890,6 +890,45 @@ TEST(checkTriggerUpgradeTest, ReturnsZeroWhenSuccessful) {
 }
 */
 
+TEST(PeripheralTokenSecurityTest, RejectsMissingFieldsWithoutDownloads) {
+    NiceMock<MockDownloadFileOps> downloadMock;
+    NiceMock<DeviceUtilsMock> deviceMock;
+    auto *previousDownload = global_mockdownloadfileops_ptr;
+    auto *previousDevice = g_DeviceUtilsMock;
+    global_mockdownloadfileops_ptr = &downloadMock;
+    g_DeviceUtilsMock = &deviceMock;
+    EXPECT_CALL(downloadMock, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloadMock, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    char url[] = "https://mock.example.com";
+    const char *tokens[] = {"bad", "remote_firmware", "remote__1", "_firmware_1", "remote_firmware_"};
+    for (const char *token : tokens) {
+        std::string input(token);
+        EXPECT_EQ(peripheral_firmware_dndl(url, &input[0]), -1);
+    }
+    EXPECT_EQ(peripheral_firmware_dndl(url, nullptr), -1);
+    EXPECT_EQ(peripheral_firmware_dndl(nullptr, url), -1);
+    global_mockdownloadfileops_ptr = previousDownload;
+    g_DeviceUtilsMock = previousDevice;
+}
+
+TEST(PeripheralTokenSecurityTest, RejectsListAtResponseFieldCapacityWithoutDownloads) {
+    NiceMock<MockDownloadFileOps> downloadMock;
+    NiceMock<DeviceUtilsMock> deviceMock;
+    auto *previousDownload = global_mockdownloadfileops_ptr;
+    auto *previousDevice = g_DeviceUtilsMock;
+    global_mockdownloadfileops_ptr = &downloadMock;
+    g_DeviceUtilsMock = &deviceMock;
+    EXPECT_CALL(downloadMock, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloadMock, codebigdownloadFile(_, _, _, _, _)).Times(0);
+
+    char url[] = "https://mock.example.com";
+    std::string input(XCONF_PERIPHERAL_FIRMWARES_CAPACITY, 'A');
+    EXPECT_EQ(peripheral_firmware_dndl(url, &input[0]), -1);
+
+    global_mockdownloadfileops_ptr = previousDownload;
+    g_DeviceUtilsMock = previousDevice;
+}
+
 TEST(PeripheralFirmwareDndlTest, HandlesValidInput) {
 
     MockDownloadFileOps mockdownloadfileops;
@@ -1874,10 +1913,25 @@ TEST(MainHelperFunctionTest,ProcessResTest_ProdBuild_DoesNotUseOverrideBundleCon
     EXPECT_NE(capturedCmd.find("dlCertBundle=xconf-cert|dlAppBundle=xconf-app"), std::string::npos);
     EXPECT_EQ(capturedCmd.find("dlCertBundle=cfg-cert|dlAppBundle=cfg-app"), std::string::npos);
     g_DeviceUtilsMock = nullptr;
-
     unlink(kBuildTypeFile);
     unlink(kRdmOverrideConfig);
 }
+
+TEST(DirectCDNParsingTest, getXconfRespData_RejectsTruncatedLegacyPeripheralList)
+{
+    XCONFRES response;
+    memset(&response, 0, sizeof(response));
+    DeviceUtilsMock localMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
+
+    const std::string oversized(XCONF_PERIPHERAL_FIRMWARES_CAPACITY - 1, 'A');
+    std::string json = "{\"remCtrl\":\"" + oversized + "\"}";
+    EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
+
+    g_DeviceUtilsMock = nullptr;
+}
+
 TEST(MainHelperFunctionTest,initialValidationTestSuccess){
     MockExternal mockexternal;
     global_mockexternal_ptr = &mockexternal;

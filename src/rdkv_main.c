@@ -392,8 +392,16 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
     char cTmpCurVerBuf[sizeof(cCurVerBuf)];
     char cTmpPrevVerBuf[sizeof(cCurVerBuf)];
     bool bTriggerDL;
+    size_t peripheralListLength;
 
 
+    if (pCloudFWLocation == NULL || pPeripheralFirmwares == NULL) {
+        return -1;
+    }
+    peripheralListLength = strnlen(pPeripheralFirmwares, XCONF_PERIPHERAL_FIRMWARES_CAPACITY);
+    if (peripheralListLength >= XCONF_PERIPHERAL_FIRMWARES_CAPACITY) {
+        return -1;
+    }
     SWLOG_INFO( "%s: pPeripheralFirmwares = %s\n", __FUNCTION__, pPeripheralFirmwares );
 
     GetFileContents( &pPrevDlVers, DOWNLOADED_PERIPHERAL_VERSION );
@@ -402,7 +410,7 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
         SWLOG_INFO( "%s: PrevDownload Versions = %s\n", __FUNCTION__, pPrevDlVers  );
     }
 
-    szLen = strnlen( pPeripheralFirmwares, 959 ) + 1;       // 959 is just some sort of arbitrary limit
+    szLen = peripheralListLength + 1;
     pPeriphFW = malloc( szLen );    // make room for a copy of input arg plus NULL byte
     if( pPeriphFW != NULL )
     {
@@ -421,11 +429,25 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
                 bTriggerDL = true;
 
                 SWLOG_INFO( "%s: pFW = %s\n", __FUNCTION__, pFW );
-                snprintf( cTmpCloudFW, sizeof(cTmpCloudFW), "%s", pFW );      //save a copy, example XR11-20_firmware_1.1.4.1
+                if (strlen(pFW) >= sizeof(cTmpCloudFW) || pFW[0] == '_' ||
+                    pFW[strlen(pFW) - 1] == '_' || strstr(pFW, "__") != NULL) {
+                    SWLOG_ERROR("%s: rejected malformed peripheral token\n", __FUNCTION__);
+                    iRet = -1;
+                    pFW = strtok_r(NULL, ",", &pSavedFW);
+                    continue;
+                }
+                snprintf( cTmpCloudFW, sizeof(cTmpCloudFW), "%s", pFW );
 
                 pDeviceName = strtok_r( cTmpCloudFW, "_", &pSavedDetails );
                 pDeviceType = strtok_r( NULL, "_", &pSavedDetails );    // should be pointing to firmware, audio, dsp, or kw_model
                 pDeviceVer = strtok_r( NULL, "_", &pSavedDetails );     // really just the last bit
+
+                if (pDeviceName == NULL || pDeviceType == NULL || pDeviceVer == NULL) {
+                    SWLOG_ERROR("%s: rejected incomplete peripheral token\n", __FUNCTION__);
+                    iRet = -1;
+                    pFW = strtok_r(NULL, ",", &pSavedFW);
+                    continue;
+                }
 
                 SWLOG_INFO( "%s: pDeviceName = %s\n", __FUNCTION__, pDeviceName );
                 SWLOG_INFO( "%s: pDeviceType = %s\n", __FUNCTION__, pDeviceType );
