@@ -1925,7 +1925,7 @@ TEST(DirectCDNParsingTest, getXconfRespData_RejectsTruncatedLegacyPeripheralList
     g_DeviceUtilsMock = &localMock;
     EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
 
-    const std::string oversized(XCONF_PERIPHERAL_FIRMWARES_CAPACITY, 'A');
+    const std::string oversized(XCONF_PERIPHERAL_FIRMWARES_CAPACITY - 1, 'A');
     std::string json = "{\"remCtrl\":\"" + oversized + "\"}";
     EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
 

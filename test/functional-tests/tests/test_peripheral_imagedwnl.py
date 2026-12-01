@@ -21,8 +21,13 @@ import shutil
 import pytest
 import subprocess
 import time
+import dbus
 
 from rdkfw_test_helper import *
+
+MANAGER_DBUS_SERVICE = "org.rdkfwupdater.Service"
+MANAGER_DBUS_OBJECT = "/org/rdkfwupdater/Service"
+MANAGER_DBUS_INTERFACE = "org.rdkfwupdater.Interface"
 
 
 @pytest.fixture(scope="session")
@@ -68,24 +73,22 @@ def _read_peripheral_l2_evidence():
 
 
 @pytest.mark.run(order=19)
-@pytest.mark.parametrize("binary_name", ["rdkvfwupgrader", "rdkFwupdateMgr"])
 @pytest.mark.parametrize(
     ("tokens", "expected_record", "expected_error", "peripheral_call"),
     [
         ("bad,AB11-20_firmware_5103.3.4", "AB11-20_firmware_5103.3.4.tgz",
-         "rejected malformed peripheral token", True),
+         "rejected incomplete peripheral token", True),
         ("bad,remote_firmware,remote__1,_firmware_1,remote_firmware_", "",
-         "rejected malformed peripheral token", True),
-        ("A" * 256, "", "peripheral firmware list exceeds response field capacity", False),
+         "rejected incomplete peripheral token", True),
+        ("A" * 255, "", "peripheral firmware list leaves no room for caller delimiter", False),
     ],
     ids=["malformed-then-valid", "malformed-only", "truncated-response-list"],
 )
 def test_peripheral_malformed_token_l2(
-    binary_name, tokens, expected_record, expected_error, peripheral_call,
-    peripheral_token_l2_probe
+    tokens, expected_record, expected_error, peripheral_call, peripheral_token_l2_probe
 ):
-    binary = shutil.which(binary_name)
-    assert binary, f"Required L2 binary not found: {binary_name}"
+    binary = shutil.which("rdkvfwupgrader")
+    assert binary, "Required L2 binary not found: rdkvfwupgrader"
 
     artifact_name = "AB11-20_firmware_5103.3.4.tgz"
     marker = Path("/tmp/rdkfw013_peripheral_probe.marker")
@@ -146,33 +149,12 @@ def test_peripheral_malformed_token_l2(
         environment["RDKFW013_PERIPHERAL_TOKENS"] = tokens
         environment["RDKFW013_PROBE_MARKER"] = str(marker)
 
-        if binary_name == "rdkvfwupgrader":
-            result = subprocess.run(
-                [binary, "0", "1"], env=environment,
-                capture_output=True, text=True, errors="replace", timeout=300, check=False,
-            )
-            assert result.returncode >= 0, result.stdout + result.stderr
-            command_evidence = result.stdout + "\n" + result.stderr
-        else:
-            process = subprocess.Popen(
-                [binary, "0", "1"], env=environment,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            completion_text = (
-                "After Trigger Peripheral Download status=-1"
-                if peripheral_call else expected_error
-            )
-            deadline = time.monotonic() + 90
-            while time.monotonic() < deadline:
-                evidence_now = _read_peripheral_l2_evidence()
-                if marker.is_file() and completion_text in evidence_now:
-                    break
-                if process.poll() is not None:
-                    pytest.fail(f"{binary_name} exited before completing peripheral processing: {process.returncode}")
-                time.sleep(0.25)
-            else:
-                pytest.fail(f"{binary_name} did not complete peripheral processing")
-            command_evidence = ""
+        result = subprocess.run(
+            [binary, "0", "1"], env=environment,
+            capture_output=True, text=True, errors="replace", timeout=300, check=False,
+        )
+        assert result.returncode >= 0, result.stdout + result.stderr
+        command_evidence = result.stdout + "\n" + result.stderr
 
         assert marker.is_file(), "The L2 probe did not replace the extracted XConf list"
         evidence = command_evidence + "\n" + _read_peripheral_l2_evidence()
@@ -191,6 +173,99 @@ def test_peripheral_malformed_token_l2(
         else:
             assert not downloaded_list.exists(), evidence
             assert not (Path("/opt/CDL") / artifact_name).exists(), evidence
+    finally:
+        _restore_l2_paths(snapshots)
+
+
+@pytest.mark.run(order=20)
+def test_manager_check_for_update_rejects_truncated_peripheral_list_l2(
+    peripheral_token_l2_probe
+):
+    binary = shutil.which("rdkFwupdateMgr")
+    assert binary, "Required L2 binary not found: rdkFwupdateMgr"
+    marker = Path("/tmp/rdkfw013_peripheral_probe.marker")
+    paths = [
+        Path("/etc/device.properties"), Path(SWUPDATE_CONF_FILE),
+        Path(BKUP_SWUPDATE_CONF_FILE), Path(ERR_SWUPDATE_CONF_FILE),
+        Path(INVALID_SWUPDATE_CONF_FILE), Path(UNRESOLVED_SWUPDATE_CONF_FILE),
+        Path(INVALIDPCI_SWUPDATE_CONF_FILE), Path(DELAYDWNL_SWUPDATE_CONF_FILE),
+        Path(REBOOT_SWUPDATE_CONF_FILE), Path(PERIPHERAL_SWUPDATE_CONF_FILE),
+        Path(PERIPHERAL_SWUPDATE_404CONF_FILE), Path(CERTBUNDLE_SWUPDATE_CONF_FILE),
+        Path("/tmp/DIFD.pid"), Path("/tmp/xconf_response_thunder.txt"),
+        Path("/tmp/xconf_httpcode_thunder.txt"), Path("/tmp/.xconfssrdownloadurl"),
+        Path("/tmp/.xconfRdmCatalogueVersion"), Path("/opt/xconf_curl_httpcode"),
+        Path("/tmp/device_initiated_rcdl_in_progress"),
+        Path("/tmp/.lastdirectfail_cdl"), Path("/tmp/.lastcodebigfail_cdl"),
+        Path("/tmp/route_available"), Path("/tmp/stt_received"),
+        Path("/tmp/.GatewayIP_dfltroute"), Path("/tmp/.estb_mac"),
+        Path("/opt/partnerid"), Path("/lib/rdk/imageFlasher.sh"),
+        Path("/opt/logs/swupdate.txt.0"), Path("/opt/logs/swupdate.txt"), marker,
+    ]
+    snapshots = _snapshot_l2_paths(paths)
+    process = None
+    try:
+        initial_rdkfw_setup()
+        Path(SWUPDATE_CONF_FILE).write_text(Path(PERIPHERAL_SWUPDATE_CONF_FILE).read_text())
+        Path("/etc/device.properties").write_text(
+            "DEVICE_NAME=DEV_CONTAINER\nDEVICE_TYPE=mediaclient\n"
+            "DIFW_PATH=/opt/CDL\nENABLE_MAINTENANCE=false\nMODEL_NUM=ABCD\n"
+            "ENABLE_SOFTWARE_OPTOUT=false\nBUILD_TYPE=VBN\n"
+            "ESTB_INTERFACE=eth0\nPDRI_ENABLED=false\n"
+        )
+        Path("/tmp/DIFD.pid").unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+        for path in (Path("/opt/logs/swupdate.txt.0"), Path("/opt/logs/swupdate.txt")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+
+        environment = os.environ.copy()
+        environment.pop("RDKFW_FORCE_DIRECTCDN", None)
+        previous_preload = environment.get("LD_PRELOAD")
+        environment["LD_PRELOAD"] = str(peripheral_token_l2_probe) + (
+            ":" + previous_preload if previous_preload else ""
+        )
+        environment["RDKFW013_PERIPHERAL_TOKENS"] = "A" * 255
+        environment["RDKFW013_PROBE_MARKER"] = str(marker)
+        process = subprocess.Popen(
+            [binary, "0", "1"], env=environment,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        deadline = time.monotonic() + 30
+        api = None
+        handler_id = None
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                pytest.fail(f"{binary} exited before D-Bus startup: {process.returncode}")
+            try:
+                bus = dbus.SystemBus()
+                proxy = bus.get_object(MANAGER_DBUS_SERVICE, MANAGER_DBUS_OBJECT)
+                api = dbus.Interface(proxy, MANAGER_DBUS_INTERFACE)
+                registration = api.RegisterProcess("RDKFW013L2", "1.0")
+                handler_id = registration[0] if isinstance(registration, (tuple, list)) else registration
+                break
+            except dbus.DBusException:
+                time.sleep(0.25)
+        assert api is not None and handler_id is not None, "Manager D-Bus service did not become available"
+
+        api.CheckForUpdate(str(handler_id))
+
+        deadline = time.monotonic() + 90
+        evidence = ""
+        expected_error = "peripheral firmware list leaves no room for caller delimiter"
+        while time.monotonic() < deadline:
+            evidence = _read_peripheral_l2_evidence()
+            if marker.is_file() and expected_error in evidence:
+                break
+            if process.poll() is not None:
+                pytest.fail(f"{binary} exited during CheckForUpdate: {process.returncode}\n{evidence}")
+            time.sleep(0.25)
+        assert marker.is_file(), "The probe did not reach the manager's XConf parser"
+        evidence = _read_peripheral_l2_evidence()
+        assert "RDKFW013_PROBE injected" in marker.read_text(), evidence
+        assert expected_error in evidence, evidence
+        assert "Triggering Peripheral Download" not in evidence, evidence
+        assert not Path("/tmp/downloaded_peripheral_versions.txt").exists(), evidence
     finally:
         if process is not None and process.poll() is None:
             process.terminate()

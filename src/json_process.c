@@ -322,8 +322,8 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
                 size_t peripheralLength = GetJsonValContaining(
                     pJson, "remCtrl", pResponse->peripheralFirmwares,
                     sizeof(pResponse->peripheralFirmwares));
-                if (peripheralLength >= sizeof(pResponse->peripheralFirmwares)) {
-                    SWLOG_ERROR("getXconfRespData: peripheral firmware list exceeds response field capacity\n");
+                if (peripheralLength >= sizeof(pResponse->peripheralFirmwares) - 1) {
+                    SWLOG_ERROR("getXconfRespData: peripheral firmware list leaves no room for caller delimiter\n");
                     FreeJson(pJson);
                     return -1;
                 }
