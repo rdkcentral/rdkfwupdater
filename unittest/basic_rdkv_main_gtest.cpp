@@ -1291,6 +1291,7 @@ TEST(checkTriggerUpgradeTest, PDRISuffixExactFitAndOverflowBoundaries) {
     EXPECT_CALL(external, isUpgradeInProgress()).WillRepeatedly(Return(false));
     EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).WillRepeatedly(Return(false));
     EXPECT_CALL(external, isPDRIEnable()).WillRepeatedly(Return(true));
+    EXPECT_CALL(external, checkPDRIUpgrade(_)).WillOnce(Return(true));
     EXPECT_CALL(device, filePresentCheck(_)).WillRepeatedly(Return(-1));
     EXPECT_CALL(device, getDevicePropertyData(_, _, _)).WillRepeatedly(Return(-1));
     EXPECT_CALL(external, isDwnlBlock(_)).WillRepeatedly(Return(0));
