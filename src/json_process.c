@@ -319,8 +319,8 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
                        sizeof(pResponse->cloudDelayDownload));
 
             if (isDirectCDNEnabled()) {
-                GetJsonVal(pJson, "firmware_URL", pResponse->firmwareUrl, sizeof(pResponse->firmwareUrl));
-                GetJsonVal(pJson, "additionalFwVerInfo_URL", pResponse->pdriUrl, sizeof(pResponse->pdriUrl));
+                GetJsonVal( pJson, "firmware_URL", pResponse->firmwareUrl, sizeof(pResponse->firmwareUrl) );
+                GetJsonVal( pJson, "additionalFwVerInfo_URL", pResponse->pdriUrl, sizeof(pResponse->pdriUrl) );
 
                 /* XConf names the Direct CDN peripheral field from the product ID. */
                 char peripheral_product[128] = {0};
