@@ -7,9 +7,9 @@ Build the current PR branch in the configured Linux VM. No build or test results
 From the unit-test build directory:
 
 ```sh
-./rdkfw_main_gtest --gtest_filter='XconfFilenameSecurityTest.*:XconfResponseSecurityTest.*:DirectCDNParsingTest.RejectsTruncated*:DirectCDNOrchestratorTest.RejectsArtifactDestinationsTooLongForDownloaderPathname'
+./rdkfw_main_gtest --gtest_filter='XconfFilenameSecurityTest.*:XconfResponseSecurityTest.*:DirectCDNParsingTest.RejectsTruncated*:DirectCDNOrchestratorTest.RejectsArtifactDestinationsTooLongForDownloaderPathname:checkTriggerUpgradeTest.PDRISuffixExactFitAndOverflowBoundaries'
 ./rdkfw_main_gtest --gtest_filter='XconfFilenameSecurityTest.LegacyPciPathTooLongForDownloaderIsRejectedBeforeTransfer'
-./rdkfwupdatemgr_main_flow_gtest --gtest_filter='RdkFwupdateMgrMainFlowTest.XconfUnsafeFilenameRejectedBeforeUpgrade:RdkFwupdateMgrMainFlowTest.CheckTriggerUpgrade_RejectsDestinationBeyondDownloaderPathCapacity'
+./rdkfwupdatemgr_main_flow_gtest --gtest_filter='RdkFwupdateMgrMainFlowTest.XconfUnsafeFilenameRejectedBeforeUpgrade:RdkFwupdateMgrMainFlowTest.CheckTriggerUpgrade_RejectsDestinationBeyondDownloaderPathCapacity:RdkFwupdateMgrMainFlowTest.PDRISuffixExactFitAndOverflowBoundaries'
 ```
 
 Expected checks:
@@ -23,6 +23,8 @@ Expected checks:
 - Direct CDN PCI and peripheral artifacts also fail before either downloader is called when the final path cannot fit.
 
 PDRI filenames have a smaller response field than the pathname field, so the complete configured-directory-plus-PDRI path cannot reach the 128-byte pathname limit with current field sizes. The runtime PDRI path check remains necessary to enforce the contract and protect future field-size changes; test PDRI name extraction truncation and the `.bin` suffix-capacity guard.
+
+The legacy PDRI suffix guard has an exact boundary test in both binaries: a 59-byte model-matching basename can append `.bin` and NUL into the 64-byte field; lengths 60 through 63 must return `-1`, preserve the original name, and make no upgrade/download request. The accepted CLI case asserts the downloader receives the full suffixed path; the daemon case observes the upgrade-request callback.
 
 ## L2 MockXConf scenarios
 

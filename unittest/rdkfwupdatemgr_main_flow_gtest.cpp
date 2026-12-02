@@ -127,6 +127,7 @@ protected:
 
     virtual void SetUp() override {
         printf("%s\n", __func__);
+        upgradeRequestTestHandler = nullptr;
         // Clean up test files before each test
         CleanupTestFiles();
         BackupOptoutFileIfPresent();
@@ -147,6 +148,7 @@ protected:
 
     virtual void TearDown() override {
         printf("%s\n", __func__);
+        upgradeRequestTestHandler = nullptr;
         RestoreOptoutFile();
         // Clean up test files after each test
         CleanupTestFiles();
@@ -602,6 +604,68 @@ TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_PDRIPathUsesUpgradeReques
 
     g_DeviceUtilsMock = &Deviceglobal;
     global_mockexternal_ptr = nullptr;
+}
+
+TEST_F(RdkFwupdateMgrMainFlowTest, PDRISuffixExactFitAndOverflowBoundaries) {
+    MockExternal mock;
+    DeviceUtilsMock deviceMock;
+    auto *previousExternal = global_mockexternal_ptr;
+    auto *previousDevice = g_DeviceUtilsMock;
+    global_mockexternal_ptr = &mock;
+    g_DeviceUtilsMock = &deviceMock;
+    strncpy(device_info.maint_status, "false", sizeof(device_info.maint_status) - 1);
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
+    strncpy(cur_img_detail.cur_img_name, "testModel.bin", sizeof(cur_img_detail.cur_img_name) - 1);
+
+    EXPECT_CALL(mock, isUpgradeInProgress()).WillRepeatedly(Return(false));
+    EXPECT_CALL(mock, checkForValidPCIUpgrade(_, _, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(mock, isPDRIEnable()).WillRepeatedly(Return(true));
+    EXPECT_CALL(deviceMock, filePresentCheck(_)).WillRepeatedly(Return(1));
+    EXPECT_CALL(deviceMock, getDevicePropertyData(_, _, _)).WillRepeatedly(Return(0));
+
+    const std::string prefix = "testModel_PDRI_";
+    ASSERT_LT(prefix.size(), 59u);
+    const std::string exactFit = prefix + std::string(59 - prefix.size(), 'A');
+    size_t requestCount = 0;
+    std::string requestedPath;
+    upgradeRequestTestHandler = [&requestCount, &requestedPath](
+        const RdkUpgradeContext_t *context, void **, int *httpCode) {
+        ++requestCount;
+        requestedPath = static_cast<const char *>(context->dwlloc);
+        *httpCode = HTTP_SUCCESS;
+        return CURL_SUCCESS;
+    };
+
+    XCONFRES accepted = {};
+    snprintf(accepted.cloudFWVersion, sizeof(accepted.cloudFWVersion), "%s", "unrelated-version");
+    snprintf(accepted.cloudFWFile, sizeof(accepted.cloudFWFile), "%s", "unrelated.bin");
+    snprintf(accepted.cloudFWLocation, sizeof(accepted.cloudFWLocation), "%s", "https://mock.example/images");
+    snprintf(accepted.cloudPDRIVersion, sizeof(accepted.cloudPDRIVersion), "%s", exactFit.c_str());
+    snprintf(accepted.cloudImmediateRebootFlag, sizeof(accepted.cloudImmediateRebootFlag), "%s", "false");
+    snprintf(accepted.cloudDelayDownload, sizeof(accepted.cloudDelayDownload), "%s", "0");
+    EXPECT_EQ(checkTriggerUpgrade(&accepted, "testModel", LEGACY_ALL_UPGRADE), 0);
+    EXPECT_EQ(accepted.cloudPDRIVersion, exactFit + ".bin");
+    EXPECT_EQ(requestedPath, "/tmp/" + exactFit + ".bin");
+    ASSERT_EQ(requestCount, 1u);
+
+    for (size_t nameLength = 60; nameLength <= 63; ++nameLength) {
+        SCOPED_TRACE(nameLength);
+        const std::string original = prefix + std::string(nameLength - prefix.size(), 'B');
+        XCONFRES rejected = {};
+        snprintf(rejected.cloudFWVersion, sizeof(rejected.cloudFWVersion), "%s", "unrelated-version");
+        snprintf(rejected.cloudFWFile, sizeof(rejected.cloudFWFile), "%s", "unrelated.bin");
+        snprintf(rejected.cloudFWLocation, sizeof(rejected.cloudFWLocation), "%s", "https://mock.example/images");
+        snprintf(rejected.cloudPDRIVersion, sizeof(rejected.cloudPDRIVersion), "%s", original.c_str());
+        snprintf(rejected.cloudImmediateRebootFlag, sizeof(rejected.cloudImmediateRebootFlag), "%s", "false");
+        snprintf(rejected.cloudDelayDownload, sizeof(rejected.cloudDelayDownload), "%s", "0");
+        EXPECT_EQ(checkTriggerUpgrade(&rejected, "testModel", LEGACY_ALL_UPGRADE), -1);
+        EXPECT_STREQ(rejected.cloudPDRIVersion, original.c_str());
+        EXPECT_EQ(requestCount, 1u);
+    }
+
+    upgradeRequestTestHandler = nullptr;
+    global_mockexternal_ptr = previousExternal;
+    g_DeviceUtilsMock = previousDevice;
 }
 
 TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_OptoutIgnoreUpdate_Exits) {

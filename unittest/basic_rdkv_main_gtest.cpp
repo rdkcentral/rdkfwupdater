@@ -1274,6 +1274,76 @@ TEST(checkTriggerUpgradeTest, TestPdriUpgradeSuccess) {
     global_mockdownloadfileops_ptr = NULL;
 }
 
+TEST(checkTriggerUpgradeTest, PDRISuffixExactFitAndOverflowBoundaries) {
+    MockExternal external;
+    DeviceUtilsMock device;
+    MockDownloadFileOps downloads;
+    auto *previous_external = global_mockexternal_ptr;
+    auto *previous_device = g_DeviceUtilsMock;
+    auto *previous_downloads = global_mockdownloadfileops_ptr;
+    DeviceProperty_t previous_device_info = device_info;
+    global_mockexternal_ptr = &external;
+    g_DeviceUtilsMock = &device;
+    global_mockdownloadfileops_ptr = &downloads;
+    snprintf(device_info.difw_path, sizeof(device_info.difw_path), "%s", "/tmp");
+    snprintf(device_info.maint_status, sizeof(device_info.maint_status), "%s", "false");
+
+    EXPECT_CALL(external, isUpgradeInProgress()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isPDRIEnable()).WillRepeatedly(Return(true));
+    EXPECT_CALL(device, filePresentCheck(_)).WillRepeatedly(Return(-1));
+    EXPECT_CALL(device, getDevicePropertyData(_, _, _)).WillRepeatedly(Return(-1));
+    EXPECT_CALL(external, isDwnlBlock(_)).WillRepeatedly(Return(0));
+    EXPECT_CALL(external, isMediaClientDevice()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isDelayFWDownloadActive(_, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isMmgbleNotifyEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, updateFWDownloadStatus(_, _)).WillRepeatedly(Return(0));
+    EXPECT_CALL(external, logMilestone(_)).Times(AnyNumber());
+    EXPECT_CALL(external, eventManager(_, _)).Times(AnyNumber());
+
+    const std::string prefix = "testModel_PDRI_";
+    ASSERT_LT(prefix.size(), 59u);
+    std::string exactFit = prefix + std::string(59 - prefix.size(), 'A');
+    XCONFRES accepted = {};
+    snprintf(accepted.cloudFWVersion, sizeof(accepted.cloudFWVersion), "%s", "unrelated-version");
+    snprintf(accepted.cloudFWFile, sizeof(accepted.cloudFWFile), "%s", "unrelated.bin");
+    snprintf(accepted.cloudFWLocation, sizeof(accepted.cloudFWLocation), "%s", "https://mock.example/images");
+    snprintf(accepted.cloudPDRIVersion, sizeof(accepted.cloudPDRIVersion), "%s", exactFit.c_str());
+    snprintf(accepted.cloudImmediateRebootFlag, sizeof(accepted.cloudImmediateRebootFlag), "%s", "false");
+    snprintf(accepted.cloudDelayDownload, sizeof(accepted.cloudDelayDownload), "%s", "0");
+    std::string requestedPath;
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _))
+        .WillOnce(Invoke([&requestedPath](int, const char *, const void *destination, char *, int *http) {
+            requestedPath = static_cast<const char *>(destination);
+            *http = HTTP_SUCCESS;
+            return CURL_SUCCESS;
+        }));
+    EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&accepted, "testModel", LEGACY_ALL_UPGRADE), 0);
+    EXPECT_EQ(accepted.cloudPDRIVersion, exactFit + ".bin");
+    EXPECT_EQ(requestedPath, "/tmp/" + exactFit + ".bin");
+
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+    for (size_t nameLength = 60; nameLength <= 63; ++nameLength) {
+        SCOPED_TRACE(nameLength);
+        const std::string original = prefix + std::string(nameLength - prefix.size(), 'B');
+        XCONFRES rejected = {};
+        snprintf(rejected.cloudFWVersion, sizeof(rejected.cloudFWVersion), "%s", "unrelated-version");
+        snprintf(rejected.cloudFWFile, sizeof(rejected.cloudFWFile), "%s", "unrelated.bin");
+        snprintf(rejected.cloudFWLocation, sizeof(rejected.cloudFWLocation), "%s", "https://mock.example/images");
+        snprintf(rejected.cloudPDRIVersion, sizeof(rejected.cloudPDRIVersion), "%s", original.c_str());
+        snprintf(rejected.cloudImmediateRebootFlag, sizeof(rejected.cloudImmediateRebootFlag), "%s", "false");
+        snprintf(rejected.cloudDelayDownload, sizeof(rejected.cloudDelayDownload), "%s", "0");
+        EXPECT_EQ(checkTriggerUpgrade(&rejected, "testModel", LEGACY_ALL_UPGRADE), -1);
+        EXPECT_STREQ(rejected.cloudPDRIVersion, original.c_str());
+    }
+
+    global_mockexternal_ptr = previous_external;
+    g_DeviceUtilsMock = previous_device;
+    global_mockdownloadfileops_ptr = previous_downloads;
+    device_info = previous_device_info;
+}
+
 TEST(MainHelperFunctionTest, fallBackTestNULL){
      int http_code = 0;
      void *curl = NULL;
