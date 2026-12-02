@@ -319,6 +319,8 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
                        sizeof(pResponse->cloudDelayDownload));
 
             if (isDirectCDNEnabled()) {
+                /* Direct CDN mode: parse per-artifact URLs */
+                //TODO : Check the cases where we have multiple firmware images for the same model
                 GetJsonVal( pJson, "firmware_URL", pResponse->firmwareUrl, sizeof(pResponse->firmwareUrl) );
                 GetJsonVal( pJson, "additionalFwVerInfo_URL", pResponse->pdriUrl, sizeof(pResponse->pdriUrl) );
 
