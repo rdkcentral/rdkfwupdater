@@ -91,8 +91,8 @@ static char *readXconfCheckNowValue(void)
             contents[index] -= 'a' - 'A';
         }
     }
-    if ((length == strlen("TRUE") && memcmp(contents, "TRUE", strlen("TRUE")) == 0) ||
-        (length == strlen("CANARY") && memcmp(contents, "CANARY", strlen("CANARY")) == 0)) {
+    if ((length == 4 && memcmp(contents, "TRUE", 4) == 0) ||
+        (length == 6 && memcmp(contents, "CANARY", 6) == 0)) {
         memcpy(value, contents, length);
         value[length] = '\0';
     } else {
