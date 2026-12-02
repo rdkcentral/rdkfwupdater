@@ -95,6 +95,7 @@ typedef struct deviceproperty DeviceProperty_t;
 #define MIN_BUFF_SIZE1 32
 #define SMALL_SIZE_BUFF 8
 #define DWNL_PATH_FILE_LEN 128
+#define DOWNLOAD_PATHNAME_CAPACITY 128
 #define FIRMWARE_FILENAME_MAX_LENGTH 255
 
 /*
@@ -124,6 +125,22 @@ static inline bool isFirmwareFilenameValid(const char *name)
         }
     }
     return index <= FIRMWARE_FILENAME_MAX_LENGTH;
+}
+/* Append the legacy peripheral-list delimiter only when comma and NUL both fit. */
+static inline bool appendPeripheralListDelimiter(char *list, size_t capacity)
+{
+    size_t length;
+
+    if (list == NULL || capacity < 2) {
+        return false;
+    }
+    length = strnlen(list, capacity);
+    if (length == 0 || length >= capacity - 1) {
+        return false;
+    }
+    list[length] = ',';
+    list[length + 1] = '\0';
+    return true;
 }
 
 //TLS values and timeouts
