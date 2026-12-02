@@ -94,6 +94,7 @@ static char *readXconfCheckNowValue(void)
     if ((length == strlen("TRUE") && memcmp(contents, "TRUE", strlen("TRUE")) == 0) ||
         (length == strlen("CANARY") && memcmp(contents, "CANARY", strlen("CANARY")) == 0)) {
         memcpy(value, contents, length);
+        value[length] = '\0';
     } else {
         SWLOG_ERROR("xconfCheckNow: invalid value rejected; expected complete TRUE or CANARY (case-insensitive)\n");
     }
