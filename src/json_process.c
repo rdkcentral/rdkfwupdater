@@ -287,18 +287,36 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
 {
     JSON *pJson = NULL;
     int ret = -1;
+    size_t filenameLength;
     if( pResponse != NULL )
     {
         pJson = ParseJsonStr( pJsonStr );
         if( pJson != NULL )
         {
-            GetJsonVal( pJson, "firmwareDownloadProtocol", pResponse->cloudProto, sizeof(pResponse->cloudProto) );
-            GetJsonVal( pJson, "firmwareFilename", pResponse->cloudFWFile, sizeof(pResponse->cloudFWFile) );
-            GetJsonVal( pJson, "firmwareLocation", pResponse->cloudFWLocation, sizeof(pResponse->cloudFWLocation) );
-            GetJsonVal( pJson, "firmwareVersion", pResponse->cloudFWVersion, sizeof(pResponse->cloudFWVersion) );
-            GetJsonVal( pJson, "rebootImmediately", pResponse->cloudImmediateRebootFlag, sizeof(pResponse->cloudImmediateRebootFlag) );
-            GetJsonVal( pJson, "additionalFwVerInfo", pResponse->cloudPDRIVersion, sizeof(pResponse->cloudPDRIVersion) );
-            GetJsonVal( pJson, "delayDownload", pResponse->cloudDelayDownload, sizeof(pResponse->cloudDelayDownload) );
+            GetJsonVal(pJson, "firmwareDownloadProtocol", pResponse->cloudProto,
+                       sizeof(pResponse->cloudProto));
+            filenameLength = GetJsonVal(pJson, "firmwareFilename", pResponse->cloudFWFile,
+                                        sizeof(pResponse->cloudFWFile));
+            if (filenameLength >= sizeof(pResponse->cloudFWFile)) {
+                SWLOG_ERROR("getXconfRespData: firmwareFilename exceeds response field capacity\n");
+                FreeJson(pJson);
+                return -1;
+            }
+            GetJsonVal(pJson, "firmwareLocation", pResponse->cloudFWLocation,
+                       sizeof(pResponse->cloudFWLocation));
+            GetJsonVal(pJson, "firmwareVersion", pResponse->cloudFWVersion,
+                       sizeof(pResponse->cloudFWVersion));
+            GetJsonVal(pJson, "rebootImmediately", pResponse->cloudImmediateRebootFlag,
+                       sizeof(pResponse->cloudImmediateRebootFlag));
+            filenameLength = GetJsonVal(pJson, "additionalFwVerInfo", pResponse->cloudPDRIVersion,
+                                        sizeof(pResponse->cloudPDRIVersion));
+            if (filenameLength >= sizeof(pResponse->cloudPDRIVersion)) {
+                SWLOG_ERROR("getXconfRespData: additionalFwVerInfo exceeds response field capacity\n");
+                FreeJson(pJson);
+                return -1;
+            }
+            GetJsonVal(pJson, "delayDownload", pResponse->cloudDelayDownload,
+                       sizeof(pResponse->cloudDelayDownload));
 
             if (isDirectCDNEnabled()) {
                 /* Direct CDN mode: parse per-artifact URLs */
@@ -306,20 +324,34 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
                 GetJsonVal( pJson, "firmware_URL", pResponse->firmwareUrl, sizeof(pResponse->firmwareUrl) );
                 GetJsonVal( pJson, "additionalFwVerInfo_URL", pResponse->pdriUrl, sizeof(pResponse->pdriUrl) );
 
-                /* Dynamic peripheral key */
+                /* XConf names the Direct CDN peripheral field from the product ID. */
                 char peripheral_product[128] = {0};
                 char peripheral_product_url[134] = {0};
                 int peri_ret = getPeripheralProduct(peripheral_product, sizeof(peripheral_product));
                 if (peri_ret != -1 && peripheral_product[0] != '\0') {
                     snprintf(peripheral_product_url, sizeof(peripheral_product_url), "%s_URL", peripheral_product);
-                    GetJsonVal( pJson, peripheral_product, pResponse->peripheralFirmwares, sizeof(pResponse->peripheralFirmwares) );
+                    filenameLength = GetJsonVal(pJson, peripheral_product, pResponse->peripheralFirmwares,
+                                                sizeof(pResponse->peripheralFirmwares));
+                    if (filenameLength >= sizeof(pResponse->peripheralFirmwares)) {
+                        SWLOG_ERROR("getXconfRespData: Direct CDN peripheral filename exceeds response field capacity\n");
+                        FreeJson(pJson);
+                        return -1;
+                    }
                     SWLOG_INFO("remctrl with buf %s= %s\n", peripheral_product, pResponse->peripheralFirmwares);
-                    GetJsonVal( pJson, peripheral_product_url, pResponse->remCtrlUrl, sizeof(pResponse->remCtrlUrl) );
+                    GetJsonVal(pJson, peripheral_product_url, pResponse->remCtrlUrl,
+                               sizeof(pResponse->remCtrlUrl));
                     SWLOG_INFO("remctrl with buf url %s= %s\n", peripheral_product_url, pResponse->remCtrlUrl);
                 }
             } else {
-                /* Legacy mode: use containing-match for peripheral */
-                GetJsonValContaining( pJson, "remCtrl", pResponse->peripheralFirmwares, sizeof(pResponse->peripheralFirmwares) );
+                /* Legacy mode combines all remCtrl values into one bounded field. */
+                filenameLength = GetJsonValContaining(pJson, "remCtrl", pResponse->peripheralFirmwares,
+                                                      sizeof(pResponse->peripheralFirmwares));
+                /* The legacy caller appends a comma, so reserve that byte plus NUL here. */
+                if (filenameLength >= sizeof(pResponse->peripheralFirmwares) - 1) {
+                    SWLOG_ERROR("getXconfRespData: peripheral firmware list leaves no room for delimiter\n");
+                    FreeJson(pJson);
+                    return -1;
+                }
             }
 
             t2ValNotify("SYST_INFO_PRXR_Ver_split", pResponse->peripheralFirmwares);
@@ -343,7 +375,7 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
 bool validateImage(const char *image_name, const char *model)
 {
     bool status = false;
-    if (image_name == NULL || model == NULL) {
+    if (!isFirmwareFilenameValid(image_name) || model == NULL) {
         SWLOG_INFO("%s: parameter is NULL\n", __FUNCTION__);
         return status;
     }
@@ -378,6 +410,14 @@ int processJsonResponse(XCONFRES *response, const char *myfwversion, const char 
 
     if( response != NULL && myfwversion != NULL && model != NULL )
     {
+        /* Reject both PCI and PDRI names before URL/catalogue files, bundle
+         * processing, telemetry or any later upgrade side effect is reached. */
+        if (!isFirmwareFilenameValid(response->cloudFWFile) ||
+            (response->cloudPDRIVersion[0] != '\0' &&
+             !isFirmwareFilenameValid(response->cloudPDRIVersion))) {
+            SWLOG_ERROR("processJsonResponse: rejected unsafe firmware filename\n");
+            return -1;
+        }
         makeHttpHttps( response->cloudFWLocation, sizeof(response->cloudFWLocation) );
         makeHttpHttps( response->ipv6cloudFWLocation, sizeof(response->ipv6cloudFWLocation) );
         //check_pdri = isPDRIEnable(); 

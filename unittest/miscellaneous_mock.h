@@ -3,7 +3,9 @@
 
 #include <gmock/gmock.h>
 #include <ctime>
+#ifndef GTEST_BASIC
 #include <functional>
+#endif
 
 #include "miscellaneous.h"
 #include "rdkv_upgrade.h"
