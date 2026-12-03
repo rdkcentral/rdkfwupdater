@@ -100,12 +100,13 @@ typedef struct deviceproperty DeviceProperty_t;
 
 /*
  * Validate a firmware basename before it is used in a privileged path.
- * Valid names are non-empty, are not '.' or '..', are no longer than
- * FIRMWARE_FILENAME_MAX_LENGTH characters, and contain only ASCII letters,
- * digits, '.', '_' or '-'. Directory separators, traversal components,
- * shell/path metacharacters and truncated names are rejected. This is a
- * lexical check; file-opening callers must apply their own symlink and
- * directory-trust protections.
+ *
+ * A valid name is non-empty, is not '.' or '..', is at most
+ * FIRMWARE_FILENAME_MAX_LENGTH characters long, and contains only ASCII
+ * letters, digits, '.', '_' or '-'.  Directory separators, traversal
+ * components, shell/path metacharacters and truncated names are rejected.
+ * The check is deliberately lexical; callers that open files must still
+ * enforce their directory and symlink policy separately.
  */
 static inline bool isFirmwareFilenameValid(const char *name)
 {

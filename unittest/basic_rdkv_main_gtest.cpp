@@ -34,6 +34,9 @@ extern "C" {
 //#include "json_process.h"
 //#include "rdk_fwdl_utils.h"
 int copyFile(const char *src, const char *target);
+char *readXconfCheckNowValueForTest(void);
+
+void sync(void) noexcept {}
 
 unsigned int sleep(unsigned int seconds)
 {
@@ -321,6 +324,21 @@ TEST_F(XconfResponseSecurityTest, LegacyCallerReturnsFailureForRejectedResponse)
         EXPECT_EQ(json_result, -1);
         expectSentinelsUnchanged();
     }
+}
+
+TEST(FirmwareFilenameSecurityTest, RejectsTraversalAndUnsafeCharacters) {
+    const char* invalidNames[] = {nullptr, "", ".", "..", "../outside.bin", "/tmp/outside.bin",
+        "nested/image.bin", "nested\\image.bin", "%2e%2e%2foutside.bin", "image?x=1", "image\n.bin"};
+    for (const char* name : invalidNames) {
+        EXPECT_FALSE(isFirmwareFilenameValid(name));
+    }
+}
+
+TEST(FirmwareFilenameSecurityTest, AcceptsNormalNamesAndEnforcesNameLimit) {
+    EXPECT_TRUE(isFirmwareFilenameValid("ABCD_PDRI_VBN_1.2.3-signed.bin"));
+    EXPECT_TRUE(isFirmwareFilenameValid("XR11-20_firmware_5103.3.4.tgz"));
+    EXPECT_TRUE(isFirmwareFilenameValid(std::string(255, 'A').c_str()));
+    EXPECT_FALSE(isFirmwareFilenameValid(std::string(256, 'A').c_str()));
 }
 
 static const char* kBuildTypeFile = "/tmp/device_gtest.prop";
@@ -1346,6 +1364,78 @@ TEST(checkTriggerUpgradeTest, TestPdriUpgradeSuccess) {
     global_mockdownloadfileops_ptr = NULL;
 }
 
+TEST(checkTriggerUpgradeTest, PDRISuffixExactFitAndOverflowBoundaries) {
+    MockExternal external;
+    DeviceUtilsMock device;
+    MockDownloadFileOps downloads;
+    auto *previous_external = global_mockexternal_ptr;
+    auto *previous_device = g_DeviceUtilsMock;
+    auto *previous_downloads = global_mockdownloadfileops_ptr;
+    DeviceProperty_t previous_device_info = device_info;
+    global_mockexternal_ptr = &external;
+    g_DeviceUtilsMock = &device;
+    global_mockdownloadfileops_ptr = &downloads;
+    snprintf(device_info.difw_path, sizeof(device_info.difw_path), "%s", "/tmp");
+    snprintf(device_info.maint_status, sizeof(device_info.maint_status), "%s", "false");
+
+    EXPECT_CALL(external, isUpgradeInProgress()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isPDRIEnable()).WillRepeatedly(Return(true));
+    EXPECT_CALL(external, checkPDRIUpgrade(_)).WillOnce(Return(true));
+
+    EXPECT_CALL(device, filePresentCheck(_)).WillRepeatedly(Return(-1));
+    EXPECT_CALL(device, getDevicePropertyData(_, _, _)).WillRepeatedly(Return(-1));
+    EXPECT_CALL(external, isDwnlBlock(_)).WillRepeatedly(Return(0));
+    EXPECT_CALL(external, isMediaClientDevice()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isDelayFWDownloadActive(_, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isMmgbleNotifyEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, updateFWDownloadStatus(_, _)).WillRepeatedly(Return(0));
+    EXPECT_CALL(external, logMilestone(_)).Times(AnyNumber());
+    EXPECT_CALL(external, eventManager(_, _)).Times(AnyNumber());
+
+    const std::string prefix = "testModel_PDRI_";
+    ASSERT_LT(prefix.size(), 59u);
+    std::string exactFit = prefix + std::string(59 - prefix.size(), 'A');
+    XCONFRES accepted = {};
+    snprintf(accepted.cloudFWVersion, sizeof(accepted.cloudFWVersion), "%s", "unrelated-version");
+    snprintf(accepted.cloudFWFile, sizeof(accepted.cloudFWFile), "%s", "unrelated.bin");
+    snprintf(accepted.cloudFWLocation, sizeof(accepted.cloudFWLocation), "%s", "https://mock.example/images");
+    snprintf(accepted.cloudPDRIVersion, sizeof(accepted.cloudPDRIVersion), "%s", exactFit.c_str());
+    snprintf(accepted.cloudImmediateRebootFlag, sizeof(accepted.cloudImmediateRebootFlag), "%s", "false");
+    snprintf(accepted.cloudDelayDownload, sizeof(accepted.cloudDelayDownload), "%s", "0");
+    std::string requestedPath;
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _))
+        .WillOnce(Invoke([&requestedPath](int, const char *, const void *destination, char *, int *http) {
+            requestedPath = static_cast<const char *>(destination);
+            *http = HTTP_SUCCESS;
+            return CURL_SUCCESS;
+        }));
+    EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&accepted, "testModel", LEGACY_ALL_UPGRADE), 0);
+    EXPECT_EQ(accepted.cloudPDRIVersion, exactFit + ".bin");
+    EXPECT_EQ(requestedPath, "/tmp/" + exactFit + ".bin");
+
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+    for (size_t nameLength = 60; nameLength <= 63; ++nameLength) {
+        SCOPED_TRACE(nameLength);
+        const std::string original = prefix + std::string(nameLength - prefix.size(), 'B');
+        XCONFRES rejected = {};
+        snprintf(rejected.cloudFWVersion, sizeof(rejected.cloudFWVersion), "%s", "unrelated-version");
+        snprintf(rejected.cloudFWFile, sizeof(rejected.cloudFWFile), "%s", "unrelated.bin");
+        snprintf(rejected.cloudFWLocation, sizeof(rejected.cloudFWLocation), "%s", "https://mock.example/images");
+        snprintf(rejected.cloudPDRIVersion, sizeof(rejected.cloudPDRIVersion), "%s", original.c_str());
+        snprintf(rejected.cloudImmediateRebootFlag, sizeof(rejected.cloudImmediateRebootFlag), "%s", "false");
+        snprintf(rejected.cloudDelayDownload, sizeof(rejected.cloudDelayDownload), "%s", "0");
+        EXPECT_EQ(checkTriggerUpgrade(&rejected, "testModel", LEGACY_ALL_UPGRADE), -1);
+        EXPECT_STREQ(rejected.cloudPDRIVersion, original.c_str());
+    }
+
+    global_mockexternal_ptr = previous_external;
+    g_DeviceUtilsMock = previous_device;
+    global_mockdownloadfileops_ptr = previous_downloads;
+    device_info = previous_device_info;
+}
+
 TEST(MainHelperFunctionTest, fallBackTestNULL){
      int http_code = 0;
      void *curl = NULL;
@@ -1780,6 +1870,114 @@ TEST(MainHelperFunctionTest, HandlesNullFilename) {
 TEST(MainHelperFunctionTest,flashImageTestNull){
     EXPECT_EQ(flashImage(NULL, NULL, "false", "2", 0, "false",1), -1);
 }
+
+struct XconfStateCase {
+    const char *name;
+    std::string contents;
+    bool missing;
+    bool canary;
+};
+
+class XconfStateValidationTest : public ::testing::TestWithParam<XconfStateCase> {
+protected:
+    NiceMock<MockExternal> external;
+    NiceMock<DeviceUtilsMock> device;
+    MockExternal *previous_external;
+    DeviceUtilsMock *previous_device;
+
+    void SetUp() override {
+        previous_external = global_mockexternal_ptr;
+        previous_device = g_DeviceUtilsMock;
+        global_mockexternal_ptr = &external;
+        g_DeviceUtilsMock = &device;
+        unlink("/tmp/xconfchecknow_val");
+        if (!GetParam().missing) {
+            FILE *state = fopen("/tmp/xconfchecknow_val", "wb");
+            ASSERT_NE(state, nullptr);
+            const size_t written = fwrite(GetParam().contents.data(), 1, GetParam().contents.size(), state);
+            fclose(state);
+            ASSERT_EQ(written, GetParam().contents.size());
+        }
+        ON_CALL(device, getDevicePropertyData(_, _, _))
+            .WillByDefault(Invoke([](const char *key, char *value, int capacity) {
+                const char *result = strcmp(key, "DEVICE_NAME") == 0 ? "DEV_CONTAINER" : "mediaclient";
+                snprintf(value, capacity, "%s", result);
+                return 0;
+            }));
+        ON_CALL(device, filePresentCheck(_)).WillByDefault(Return(-1));
+        ON_CALL(device, filePresentCheck(StrEq("/lib/rdk/imageFlasher.sh"))).WillByDefault(Return(0));
+        ON_CALL(external, isMediaClientDevice()).WillByDefault(Return(true));
+        ON_CALL(device, v_secure_system(_, _, _)).WillByDefault(Return(0));
+    }
+
+    void TearDown() override {
+        unlink("/tmp/xconfchecknow_val");
+        unlink("/tmp/fw_preparing_to_reboot");
+        unlink("/tmp/rdkvfw_sec_stage");
+        global_mockexternal_ptr = previous_external;
+        g_DeviceUtilsMock = previous_device;
+    }
+};
+
+TEST_P(XconfStateValidationTest, ReaderReturnsOnlyExactAllowedValues) {
+    char *value = readXconfCheckNowValueForTest();
+    ASSERT_NE(value, nullptr);
+    const std::string &contents = GetParam().contents;
+    const char *expected = GetParam().canary ? "CANARY" :
+                ((contents == "TRUE" || contents == "TRUE\n" || contents == "TRUE\r\n" ||
+                    contents == "true" || contents == "TrUe" || contents == "TrUe\r\n") ? "TRUE" : "");
+    EXPECT_STREQ(value, expected);
+    free(value);
+}
+
+TEST_P(XconfStateValidationTest, FlashImageCriticalEventUsesValidatedValue) {
+    EXPECT_CALL(external, eventManager(_, _)).Times(AnyNumber());
+    EXPECT_CALL(external, eventManager(StrEq("MaintenanceMGR"), StrEq(MAINT_CRITICAL_UPDATE)))
+        .Times(GetParam().canary ? 0 : 1);
+    EXPECT_CALL(external, updateFWDownloadStatus(_, _)).Times(1);
+    EXPECT_CALL(device, getJsonRpcData(_, _, _, _)).Times(0);
+    EXPECT_EQ(flashImage("https://mock.example/fw", "/tmp/state_test.bin", "true", "2",
+                         PDRI_UPGRADE, "true", 3), 0);
+}
+
+TEST_P(XconfStateValidationTest, PostFlashPreparingEventUsesValidatedValue) {
+    EXPECT_CALL(external, eventManager(_, _)).Times(AnyNumber());
+    EXPECT_CALL(device, filePresentCheck(StrEq("/tmp/fw_preparing_to_reboot"))).WillOnce(Return(-1));
+    EXPECT_CALL(external, eventManager(StrEq(FW_STATE_EVENT), StrEq(FW_STATE_PREPARING_TO_REBOOT)))
+        .Times(GetParam().canary ? 0 : 1);
+    EXPECT_CALL(device, getJsonRpcData(_, _, _, _)).Times(0);
+    EXPECT_EQ(postFlash("true", "state_test.bin", PDRI_UPGRADE, "true", 3), 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(Contents, XconfStateValidationTest, ::testing::Values(
+    XconfStateCase{"True", "TRUE", false, false},
+    XconfStateCase{"TrueLF", "TRUE\n", false, false},
+    XconfStateCase{"TrueCRLF", "TRUE\r\n", false, false},
+    XconfStateCase{"Canary", "CANARY", false, true},
+    XconfStateCase{"CanaryLF", "CANARY\n", false, true},
+    XconfStateCase{"CanaryCRLF", "CANARY\r\n", false, true},
+    XconfStateCase{"Missing", "", true, false},
+    XconfStateCase{"Empty", "", false, false},
+    XconfStateCase{"False", "FALSE", false, false},
+    XconfStateCase{"LowercaseCanary", "canary", false, true},
+    XconfStateCase{"LowercaseTrue", "true", false, false},
+    XconfStateCase{"MixedTrue", "TrUe", false, false},
+    XconfStateCase{"MixedTrueCRLF", "TrUe\r\n", false, false},
+    XconfStateCase{"MixedCanary", "CaNaRy", false, true},
+    XconfStateCase{"LowercaseCanaryLF", "canary\n", false, true},
+    XconfStateCase{"LowercaseCanaryCRLF", "canary\r\n", false, true},
+    XconfStateCase{"TrueSuffix", "TRUEextra", false, false},
+    XconfStateCase{"LowercaseExtraToken", "canary x", false, false},
+    XconfStateCase{"LeadingSpace", " CANARY", false, false},
+    XconfStateCase{"TrailingSpace", "CANARY ", false, false},
+    XconfStateCase{"ExtraToken", "CANARY x", false, false},
+    XconfStateCase{"ExtraLine", "CANARY\nTRUE", false, false},
+    XconfStateCase{"DoubleLF", "CANARY\n\n", false, false},
+    XconfStateCase{"BareCR", "CANARY\r", false, false},
+    XconfStateCase{"EmbeddedNul", std::string("CANARY\0", 7), false, false},
+    XconfStateCase{"NineBytes", "CANARYxxx", false, false},
+    XconfStateCase{"Oversized", std::string(64, 'A'), false, false}
+), [](const ::testing::TestParamInfo<XconfStateCase> &info) { return info.param.name; });
 
 static void RunCanaryPowerStateTest(const char *responseJson, int rpcResult, bool expectDeferred)
 {
