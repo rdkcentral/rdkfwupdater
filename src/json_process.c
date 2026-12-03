@@ -45,18 +45,51 @@ static bool appendXconfField(char *output, size_t capacity, size_t *length,
                              const char *key, const char *value)
 {
     int written;
+    int required;
     size_t remaining;
+    size_t current_length;
 
-    if (*length >= capacity) {
+    if (output == NULL || length == NULL || key == NULL || value == NULL) {
+        SWLOG_ERROR("createJsonString: cannot append field: output, length, key, or value is NULL\n");
         return false;
     }
-    remaining = capacity - *length;
-    written = snprintf(output + *length, remaining, "%s%s=%s",
-                       *length ? "&" : "", key, value);
-    if (written < 0 || (size_t)written >= remaining) {
+
+    current_length = *length;
+    required = snprintf(NULL, 0, "%s%s=%s", current_length ? "&" : "", key, value);
+    if (required < 0) {
+        SWLOG_ERROR("createJsonString: cannot measure field=%s formatting failed\n", key);
         return false;
     }
-    *length += (size_t)written;
+
+    if (current_length >= capacity) {
+        SWLOG_ERROR("createJsonString: reject field=%s request_len=%zu value_len=%zu "
+                    "field_bytes=%zu required_bytes=%zu remaining_bytes=0 capacity=%zu\n",
+                    key, current_length, strlen(value), (size_t)required,
+                    (size_t)required + 1, capacity);
+        return false;
+    }
+    remaining = capacity - current_length;
+    SWLOG_INFO("createJsonString: field=%s request_len=%zu value_len=%zu "
+               "field_bytes=%d required_bytes=%zu remaining_bytes=%zu capacity=%zu\n",
+               key, current_length, strlen(value), required, (size_t)required + 1,
+               remaining, capacity);
+    if ((size_t)required >= remaining) {
+        SWLOG_ERROR("createJsonString: reject field=%s request_len=%zu value_len=%zu "
+                    "field_bytes=%d required_bytes=%zu remaining_bytes=%zu capacity=%zu\n",
+                    key, current_length, strlen(value), required,
+                    (size_t)required + 1, remaining, capacity);
+        return false;
+    }
+    written = snprintf(output + current_length, remaining, "%s%s=%s",
+                       current_length ? "&" : "", key, value);
+    if (written < 0 || written != required) {
+        SWLOG_ERROR("createJsonString: append field=%s formatting failed after sizing "
+                    "request_len=%zu required_bytes=%zu remaining_bytes=%zu capacity=%zu\n",
+                    key, current_length, (size_t)required + 1, remaining, capacity);
+        return false;
+    }
+    *length = current_length + (size_t)written;
+    SWLOG_INFO("createJsonString: appended field=%s request_len=%zu\n", key, *length);
     return true;
 }
 
@@ -195,7 +228,8 @@ size_t createJsonString( char *pPostFieldOut, size_t szPostFieldOut )
 
 build_failed:
     pPostFieldOut[0] = '\0';
-    SWLOG_ERROR("createJsonString: request exceeds output capacity or formatting failed\n");
+    SWLOG_ERROR("createJsonString: request rejected at accumulated_length=%zu capacity=%zu; "
+                "output cleared and no request will be sent\n", totlen, szPostFieldOut);
     return XCONF_REQUEST_BUILD_FAILED;
 }
 #endif
