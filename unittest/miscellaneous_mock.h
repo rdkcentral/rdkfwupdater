@@ -3,6 +3,12 @@
 
 #include <gmock/gmock.h>
 #include <ctime>
+#ifndef GTEST_BASIC
+#include <functional>
+#endif
+#ifndef GTEST_BASIC
+#include <functional>
+#endif
 
 #include "miscellaneous.h"
 #include "rdkv_upgrade.h"
@@ -73,5 +79,9 @@ public:
 };
 
 extern MockExternal* global_mockexternal_ptr;
+
+#ifndef GTEST_BASIC
+extern std::function<int(const RdkUpgradeContext_t*, void**, int*)> upgradeRequestTestHandler;
+#endif
 
 #endif
