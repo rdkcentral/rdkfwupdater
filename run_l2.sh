@@ -18,6 +18,8 @@
 export top_srcdir=`pwd`
 RESULT_DIR="/tmp/l2_test_report"
 mkdir -p "$RESULT_DIR"
+
+
 # Ensure debug.ini exists and only add the entry once
 ls /usr/local/etc | grep -nri "debug.ini"
 cp /usr/local/etc/debug.ini /etc/debug.ini
@@ -160,6 +162,48 @@ else
     echo "To enable: export ENABLE_PKCS11=true"
     echo "=========================================="
 fi
+
+
+# ========================================
+# PHASE 4: XCONF Request Buffer Overflow Tests
+# ========================================
+
+echo ""
+echo "=========================================="
+echo "[Phase 4] XCONF Request Buffer Overflow Tests"
+echo "=========================================="
+
+echo "Compiling XCONF request probe..."
+
+if ! cc -std=c11 -Wall -Wextra -Werror -shared -fPIC \
+    $(pkg-config --cflags libcurl) \
+    test/functional-tests/tests/xconf_request_probe.c \
+    -ldl \
+    -o xconf_request_probe.so; then
+    echo "ERROR: Failed to compile XCONF request probe"
+    exit 1
+fi
+
+export RDKFW_REQUEST_PROBE="${top_srcdir}/xconf_request_probe.so"
+export RDKFW_REQUEST_BINARY="/usr/local/bin/rdkvfwupgrader"
+export RDKFW_JSONPARSE_LIBRARY="/usr/local/lib/librdksw_jsonparse.so"
+export LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}"
+
+if [ ! -f "$RDKFW_JSONPARSE_LIBRARY" ]; then
+    echo "ERROR: XCONF JSON library not found: $RDKFW_JSONPARSE_LIBRARY"
+    exit 1
+fi
+
+echo "Running XCONF request overflow tests..."
+
+if ! pytest -vv -s \
+    test/functional-tests/tests/test_xconf_request_overflow.py \
+    --junitxml="$RESULT_DIR/rdkfw005_overflow_l2.xml"; then
+    echo "ERROR: XCONF request overflow L2 tests failed"
+    exit 1
+fi
+
+echo "XCONF request overflow L2 tests passed."
 
 
 
