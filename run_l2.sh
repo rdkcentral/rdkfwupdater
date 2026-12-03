@@ -18,6 +18,19 @@
 export top_srcdir=`pwd`
 RESULT_DIR="/tmp/l2_test_report"
 mkdir -p "$RESULT_DIR"
+
+# Stream live updater and daemon logs during the L2 run, including rotated logs.
+LOG_TAIL_PID=""
+tail -n 0 -q -F \
+    /opt/logs/swupdate.txt \
+    /opt/logs/swupdate.txt.0 \
+    /opt/logs/swupdate.log \
+    /opt/logs/swupdate.log.txt.0 \
+    2>/dev/null &
+LOG_TAIL_PID=$!
+trap 'kill "$LOG_TAIL_PID" 2>/dev/null || true' EXIT
+echo "Streaming updater logs from /opt/logs/swupdate.txt[.0], swupdate.log, and swupdate.log.txt.0"
+
 # Ensure debug.ini exists and only add the entry once
 ls /usr/local/etc | grep -nri "debug.ini"
 cp /usr/local/etc/debug.ini /etc/debug.ini
