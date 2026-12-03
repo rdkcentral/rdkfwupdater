@@ -45,6 +45,10 @@ public:
 
 MockDownloadFileOps* global_mockdownloadfileops_ptr;
 
+#ifndef GTEST_BASIC
+std::function<int(const RdkUpgradeContext_t*, void**, int*)> upgradeRequestTestHandler;
+#endif
+
 extern "C" {
     int downloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl) {
         return global_mockdownloadfileops_ptr->downloadFile(context->server_type, context->artifactLocationUrl, context->dwlloc, context->pPostFields, httpCode);
@@ -579,8 +583,6 @@ extern "C" {
     }
 
 #ifndef GTEST_BASIC
-std::function<int(const RdkUpgradeContext_t*, void**, int*)> upgradeRequestTestHandler;
-
     // Mock for rdkv_upgrade_request - used by rdkFwupdateMgr.c main flow tests
     // Only compile when NOT building GTEST_BASIC (rdkfw_main_gtest uses real rdkv_upgrade.c)
     int rdkv_upgrade_request(RdkUpgradeContext_t* context, void** curl, int* pHttp_code) {
