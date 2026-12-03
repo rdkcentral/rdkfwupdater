@@ -42,12 +42,10 @@ def test_real_cli_rejects_oversized_request_before_transport(directcdn, tmp_path
             assert f"REQUEST_PROBE route={expected_route}" in output, output
             if case == "normal":
                 assert "REQUEST_PROBE build_failed=0 empty=0" in output, output
-                assert "Trying to communicate with XCONF server" in output, output
+                assert "REQUEST_PROBE xconf_transport url=" in output, output
             else:
                 assert "REQUEST_PROBE build_failed=1 empty=1" in output, output
-                # The caller must reject the request before entering
-                # rdkv_upgrade_request() and its XCONF download path
-                assert "Trying to communicate with XCONF server" not in output, output
+                assert "REQUEST_PROBE xconf_transport url=" not in output, output
                 assert result.returncode != 0, output
     finally:
         for path in validation_paths:

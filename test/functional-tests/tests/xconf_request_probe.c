@@ -9,6 +9,9 @@
 #include <curl/curl.h>
 
 static bool inside_builder;
+typedef size_t (*Builder)(char *, size_t);
+static Builder real_builder;
+static void *jsonparse_library;
 
 static size_t metadata(char *output, size_t capacity, const char *normal)
 {
@@ -69,10 +72,31 @@ int nanosleep(const struct timespec *requested, struct timespec *remaining)
 /* Call the production builder, recording its result without altering it. */
 size_t createJsonString(char *output, size_t capacity)
 {
-    typedef size_t (*Builder)(char *, size_t);
-    Builder real_builder;
-    *(void **)(&real_builder) = dlsym(RTLD_NEXT, "createJsonString");
-    if (real_builder == NULL) { abort(); }
+    if (real_builder == NULL) {
+        const char *library_path = getenv("RDKFW_JSONPARSE_LIBRARY");
+        const char *load_error;
+        void *symbol;
+
+        if (library_path == NULL || library_path[0] == '\0') {
+            fprintf(stderr, "REQUEST_PROBE error=RDKFW_JSONPARSE_LIBRARY is not set\n");
+            abort();
+        }
+        jsonparse_library = dlopen(library_path, RTLD_NOW | RTLD_LOCAL);
+        if (jsonparse_library == NULL) {
+            fprintf(stderr, "REQUEST_PROBE error=dlopen(%s): %s\n",
+                    library_path, dlerror());
+            abort();
+        }
+        dlerror();
+        symbol = dlsym(jsonparse_library, "createJsonString");
+        load_error = dlerror();
+        if (load_error != NULL || symbol == NULL) {
+            fprintf(stderr, "REQUEST_PROBE error=dlsym(createJsonString): %s\n",
+                    load_error != NULL ? load_error : "symbol not found");
+            abort();
+        }
+        *(void **)(&real_builder) = symbol;
+    }
     inside_builder = true;
     size_t result = real_builder(output, capacity);
     inside_builder = false;

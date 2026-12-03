@@ -184,7 +184,13 @@ fi
 
 export RDKFW_REQUEST_PROBE="${top_srcdir}/xconf_request_probe.so"
 export RDKFW_REQUEST_BINARY="/usr/local/bin/rdkvfwupgrader"
+export RDKFW_JSONPARSE_LIBRARY="/usr/local/lib/librdksw_jsonparse.so"
 export LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}"
+
+if [ ! -f "$RDKFW_JSONPARSE_LIBRARY" ]; then
+    echo "ERROR: XCONF JSON library not found: $RDKFW_JSONPARSE_LIBRARY"
+    exit 1
+fi
 
 echo "Running XCONF request overflow tests..."
 
