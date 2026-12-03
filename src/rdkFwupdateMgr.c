@@ -293,6 +293,10 @@ int initialize(void) {
     DownloadData DwnLoc;
     int ret = -1;
     char post_data[] = "{\"jsonrpc\":\"2.0\",\"id\":\"3\",\"method\":\"org.rdk.MaintenanceManager.1.getMaintenanceMode\",\"params\":{}}";
+#if defined(IARM_ENABLED)
+    char mfr_model[sizeof(device_info.model)] = {0};
+    size_t mfr_model_len = 0;
+#endif
 
 #ifdef T2_EVENT_ENABLED
     t2_init("rdkfwupgrader");
@@ -321,6 +325,15 @@ int initialize(void) {
         return ret;
     }
     init_event_handler();
+#if defined(IARM_ENABLED)
+    mfr_model_len = GetModelNameUsingMFR(mfr_model, sizeof(mfr_model));
+    if (mfr_model_len > 0) {
+        snprintf(device_info.model, sizeof(device_info.model), "%s", mfr_model);
+        SWLOG_INFO("initialize: Using model name retrieved from MFR: %s\n", device_info.model);
+    } else {
+        SWLOG_ERROR("initialize: MFR model retrieval failed; retaining legacy model: %s\n", device_info.model);
+    }
+#endif
     if (0 == (strncmp(device_info.maint_status, "true", 4))) {
         DwnLoc.pvOut = NULL;
         DwnLoc.datasize = 0;
@@ -555,7 +568,14 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
                     peripheral_context.rfc_list = &rfc_list;
 
                     iCurlCode = rdkv_upgrade_request(&peripheral_context, &curl, &http_code);
-                    if( iCurlCode == 0 && http_code == 200 )
+                    
+                    // Handle library-specific errors (negative values) - Daemon NEVER exits
+                    if (iCurlCode < 0) {
+                        SWLOG_ERROR("%s: Peripheral upgrade failed with library error: %s (code: %d)\n",
+                                   __FUNCTION__, rdkv_upgrade_strerror(iCurlCode), iCurlCode);
+                        // Daemon continues running - just log error and continue
+                        iRet = -1;
+                    } else if( iCurlCode == 0 && http_code == 200 )
                     {
                         if( szRunningLen )
                         {
@@ -607,7 +627,7 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
 }
 
 
-int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
+int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type)
 {
     int http_code;
     int upgrade_status = -1;
@@ -619,12 +639,18 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
     char dwlpath_filename[DWNL_PATH_FILE_LEN1];
     FILE *fp = NULL;
     int optout = -1;
+    int pathLength;
 
     imageHTTPURL[0] = 0;
     dwlpath_filename[0] = 0;
-    if (model == NULL) {
+    if (model == NULL || pResponse == NULL) {
         SWLOG_ERROR("%s : Parameter is NULL\n", __FUNCTION__);
         return upgrade_status;
+    }
+    if ((pResponse->cloudFWFile[0] && !isFirmwareFilenameValid(pResponse->cloudFWFile)) ||
+        (pResponse->cloudPDRIVersion[0] && !isFirmwareFilenameValid(pResponse->cloudPDRIVersion))) {
+        SWLOG_ERROR("%s: rejected unsafe firmware filename\n", __FUNCTION__);
+        return -1;
     }
     if (true == isUpgradeInProgress()) {
         SWLOG_ERROR("Exiting from DEVICE INITIATED HTTP CDL\nAnother upgrade is in progress\n");
@@ -666,14 +692,24 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
                 }
 	        }
     	}
-        snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s",
+                              device_info.difw_path, pResponse->cloudFWFile);
+        if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+            SWLOG_ERROR("%s: PCI destination exceeds downloader pathname capacity\n", __FUNCTION__);
+            return -1;
+        }
+        int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                 pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+            SWLOG_ERROR("%s: PCI download URL is too long\n", __FUNCTION__);
+            return -1;
+        }
         SWLOG_INFO("imageHTTPURL=%s\n", imageHTTPURL);
         fp = fopen(DWNL_URL_VALUE, "w");
         if (fp != NULL) {
             fprintf(fp, "%s\n", imageHTTPURL);
             fclose(fp);
         }
-	snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudFWFile);
 	SWLOG_INFO("DWNL path with img name=%s\n", dwlpath_filename);
 	eraseFolderExceParamFile(device_info.difw_path, pResponse->cloudFWFile, pResponse->cloudPDRIVersion,device_info.model);
         // context structure for PCI rdkv_upgrade_request
@@ -693,6 +729,13 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
         pci_context.rfc_list = &rfc_list;
 
         pci_curl_code = rdkv_upgrade_request(&pci_context, &curl, &http_code);
+        
+        // Handle library-specific errors (negative values) - Daemon NEVER exits
+        if (pci_curl_code < 0) {
+            SWLOG_ERROR("%s: PCI upgrade failed with library error: %s (code: %d)\n",
+                       __FUNCTION__, rdkv_upgrade_strerror(pci_curl_code), pci_curl_code);
+            // Daemon continues running - error already logged
+        }
     } else {
         SWLOG_INFO("checkForValidPCIUpgrade return false\n");
         pci_curl_code = 0;
@@ -705,12 +748,25 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
             SWLOG_INFO("cloudImmediateRebootFlag is %s. Starting PDRI upgrade check ... \n", pResponse->cloudImmediateRebootFlag);
             if ((strstr(pResponse->cloudPDRIVersion, ".bin")) == NULL) {
                 optout = strnlen( pResponse->cloudPDRIVersion, sizeof(pResponse->cloudPDRIVersion) );   // reuse variable
+                if ((size_t)optout + sizeof(".bin") > sizeof(pResponse->cloudPDRIVersion)) {
+                    SWLOG_ERROR("%s: PDRI filename cannot fit .bin suffix\n", __FUNCTION__);
+                    return -1;
+                }
                 snprintf( pResponse->cloudPDRIVersion + optout, sizeof(pResponse->cloudPDRIVersion) - optout, ".bin" ); // prevent buffer overflow
                 SWLOG_INFO("Added .bin in pdri image=%s\n", pResponse->cloudPDRIVersion);
             }
-            snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
+            pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudPDRIVersion);
+            if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+                SWLOG_ERROR("%s: PDRI destination exceeds downloader pathname capacity\n", __FUNCTION__);
+                return -1;
+            }
+            int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                     pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
+            if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+                SWLOG_ERROR("%s: PDRI download URL is too long\n", __FUNCTION__);
+                return -1;
+            }
             SWLOG_INFO("pdri imageHTTPURL=%s\n", imageHTTPURL);
-            snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudPDRIVersion);
             SWLOG_INFO("pdri DWNL path with img name=%s\n", dwlpath_filename);
             if (true == valid_pci_status && pci_curl_code == 0) {
                 SWLOG_INFO("Adding a sleep of 30secs to avoid the PCI PDRI race condition during flashing\n");
@@ -735,6 +791,14 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
             pdri_context.rfc_list = &rfc_list;
 
             pdri_curl_code = rdkv_upgrade_request(&pdri_context, &curl, &http_code);
+            
+            // Handle library-specific errors (negative values) - Daemon NEVER exits
+            if (pdri_curl_code < 0) {
+                SWLOG_ERROR("%s: PDRI upgrade failed with library error: %s (code: %d)\n",
+                           __FUNCTION__, rdkv_upgrade_strerror(pdri_curl_code), pdri_curl_code);
+                // Daemon continues running - error already logged
+            }
+            
             snprintf(disableStatsUpdate, sizeof(disableStatsUpdate), "%s","no");
             if (pdri_curl_code == 100) {
                 pdri_curl_code = 0;
@@ -745,11 +809,17 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
         pdri_curl_code = 0;
     }
     if ((0 == (filePresentCheck("/etc/os-release"))) && (*pResponse->peripheralFirmwares != 0)) {
-        strncat(pResponse->peripheralFirmwares, ",", sizeof(pResponse->peripheralFirmwares) - 1);
-        pResponse->peripheralFirmwares[sizeof(pResponse->peripheralFirmwares) - 1] = '\0';
-	SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n", pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
-        peripheral_curl_code = peripheral_firmware_dndl( pResponse->cloudFWLocation, pResponse->peripheralFirmwares );
-        SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        if (!appendPeripheralListDelimiter(pResponse->peripheralFirmwares,
+                                           sizeof(pResponse->peripheralFirmwares))) {
+            SWLOG_ERROR("%s: peripheral firmware list has no room for delimiter; skipping\n", __FUNCTION__);
+            peripheral_curl_code = -1;
+        } else {
+            SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n",
+                       pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
+            peripheral_curl_code = peripheral_firmware_dndl(pResponse->cloudFWLocation,
+                                                             pResponse->peripheralFirmwares);
+            SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        }
     } else {
         SWLOG_INFO("Skipping Peripheral Download\n");
     }
@@ -858,7 +928,13 @@ static int MakeXconfComms( XCONFRES *pResponse, int server_type, int *pHttp_code
                     xconf_context.rfc_list = &rfc_list;
 
                     ret = rdkv_upgrade_request(&xconf_context, &curl, pHttp_code);
-                    if( ret == 0 && *pHttp_code == 200 && DwnLoc.pvOut != NULL )
+                    
+                    // Handle library-specific errors (negative values) - Daemon NEVER exits
+                    if (ret < 0) {
+                        SWLOG_ERROR("%s: XCONF upgrade failed with library error: %s (code: %d)\n",
+                                   __FUNCTION__, rdkv_upgrade_strerror(ret), ret);
+                        // Daemon continues running - ret is already < 0, will be handled by existing error logic
+                    } else if( ret == 0 && *pHttp_code == 200 && DwnLoc.pvOut != NULL )
                     {
                         SWLOG_INFO( "MakeXconfComms: Calling getXconfRespData with input = %s\n", (char *)DwnLoc.pvOut );
                         ret = getXconfRespData( pResponse, (char *)DwnLoc.pvOut );
@@ -1197,7 +1273,7 @@ int main(int argc, char *argv[]) {
 				       proto = 0;
 				       }
 				       if ((proto == 1) && (json_res == 0)) {
-				       ret_curl_code = checkTriggerUpgrade(&response, device_info.model);
+				       ret_curl_code = checkTriggerUpgrade(&response, device_info.model, LEGACY_ALL_UPGRADE);
 
 				       char *msg = printCurlError(ret_curl_code);
 				       if (msg != NULL) {
@@ -1216,31 +1292,38 @@ int main(int argc, char *argv[]) {
 				       }
 				       */
 			    }
+			     else if(init_validate_status == INITIAL_VALIDATION_DWNL_COMPLETED){
+				    /**
+				     * A previous firmware download+flash already completed
+				     * (/tmp/fw_preparing_to_reboot was present).
+				     * The file has been cleaned up by initialValidation().
+				     * initialValidation() is also responsible for emitting
+				     * the MAINT_FWDOWNLOAD_COMPLETE event for this case.
+				     * In daemon mode, we transition to IDLE and wait for
+				     * the pending reboot or the next D-Bus request.
+				     */
+				    SWLOG_INFO("Software Update already completed (pending reboot). "
+						    "Transitioning to IDLE.\n");
+				    currentState = STATE_IDLE;
+			    }
+			    else if(init_validate_status == INITIAL_VALIDATION_DWNL_INPROGRESS){
+				    /**
+				     * Another instance is currently downloading firmware.
+				     * In the daemon model, transition to IDLE and wait.
+				     * The in-progress download will complete independently.
+				     */
+				    SWLOG_INFO("Firmware download already in progress by another process. "
+						    "Transitioning to IDLE.\n");
+				    if (0 == (strncmp(device_info.maint_status, "true", 4))) {
+					    eventManager("MaintenanceMGR", MAINT_FWDOWNLOAD_INPROGRESS);
+				    }
+				    currentState = STATE_IDLE;
+			    }
 			    else{
-				    SWLOG_ERROR("Initial validation failed\n");
+				     /* INITIAL_VALIDATION_FAIL or unknown status */
+				    SWLOG_ERROR("Initial validation failed (status=%d)\n", init_validate_status);
 				    goto cleanup_and_exit;
 			    }
-			    /*this is for sending the intermediate updates back to apps and */
-			    /*
-				if (init_validate_status == INITIAL_VALIDATION_DWNL_INPROGRESS){
-				if (!(strncmp(device_info.maint_status, "true", 4))) {
-				eventManager("MaintenanceMGR", MAINT_FWDOWNLOAD_INPROGRESS); //Sending status to maintenance manager
-				}
-				}else if(init_validate_status == INITIAL_VALIDATION_DWNL_COMPLETED) {
-				SWLOG_INFO("Software Update is completed by AS/EPG, Exiting from firmware download.\n");
-				}else if ((ret_curl_code != 0) || (json_res != 0)) {
-				if (!(strncmp(device_info.maint_status, "true", 4))) {
-				eventManager("MaintenanceMGR", MAINT_FWDOWNLOAD_ERROR); //Sending status to maintenance manager
-				}
-				if (trigger_type == 6) {
-				unsetStateRed();
-				}
-				}else {
-				if (!(strncmp(device_info.maint_status, "true", 4))) {
-				eventManager("MaintenanceMGR", MAINT_FWDOWNLOAD_COMPLETE); //Sending status to maintenance manager
-				}
-				}
-				*/
 				break;
 		    case STATE_IDLE:
 				/**
