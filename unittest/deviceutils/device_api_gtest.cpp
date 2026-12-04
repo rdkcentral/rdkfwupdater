@@ -20,6 +20,10 @@
 #include <gmock/gmock.h>
 #include <iostream>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <cerrno>
+#include <string>
+#include <vector>
 
 #include "../mocks/deviceutils_mock.h"
 #include "rdkv_cdl_log_wrapper.h"
@@ -198,10 +202,142 @@ TEST_F(DeviceApiTestFixture,TestName_bundle_Nullcheck)
 {
     EXPECT_EQ(GetInstalledBundles(NULL, 0, "dlCertBundle"), 0);
 }
+TEST_F(DeviceApiTestFixture, BundleBounds_ZeroCapacityDoesNotWrite)
+{
+    char output = '#';
+    EXPECT_EQ(GetInstalledBundles(&output, 0, "dlAppBundle"), 0u);
+    EXPECT_EQ(output, '#');
+}
+
+TEST_F(DeviceApiTestFixture, BundleBounds_ExactFitAndRejectsIncompleteEntry)
+{
+    if (access("/tmp/apps", F_OK) == 0 || access("/tmp/rfc/apps", F_OK) == 0) {
+        GTEST_SKIP() << "Requires isolated bundle directories; existing state left untouched";
+    }
+    ASSERT_EQ(mkdir("/tmp/apps", 0700), 0);
+    const char *manifest = "/tmp/apps/rdkfw010_package.json";
+    FILE *file = fopen(manifest, "w");
+    if (file == NULL) {
+        rmdir("/tmp/apps");
+        FAIL() << "Cannot create bundle fixture";
+    }
+    fputs("{\"name\":\"bundle\",\"version\":\"1\"}", file);
+    fclose(file);
+    char exact[11];
+    memset(exact, '#', sizeof(exact));
+    EXPECT_EQ(GetInstalledBundles(exact + 1, 9, "dlAppBundle"), 8u);
+    EXPECT_STREQ(exact + 1, "bundle:1");
+    EXPECT_EQ(exact[0], '#');
+    EXPECT_EQ(exact[10], '#');
+    char shortBuffer[10];
+    memset(shortBuffer, '#', sizeof(shortBuffer));
+    EXPECT_EQ(GetInstalledBundles(shortBuffer + 1, 8, "dlAppBundle"), 0u);
+    EXPECT_EQ(shortBuffer[1], '\0');
+    EXPECT_EQ(shortBuffer[0], '#');
+    EXPECT_EQ(shortBuffer[9], '#');
+    unlink(manifest);
+    rmdir("/tmp/apps");
+}
+
+/* readdir() order is unspecified, so every record has the same length and tests assert on length and membership. */
+class BundleManifestFixture : public DeviceApiTestFixture {
+protected:
+    const char *const kDir = "/tmp/apps";
+    const size_t kRecordLength = 4;  /* "aa:1" */
+    bool created = false;
+    std::vector<std::string> manifests;
+
+    void SetUp() override {
+        DeviceApiTestFixture::SetUp();
+        if (access(kDir, F_OK) == 0 || access("/tmp/rfc/apps", F_OK) == 0) {
+            GTEST_SKIP() << "Requires isolated bundle directories; existing state left untouched";
+        }
+        ASSERT_EQ(mkdir(kDir, 0700), 0);
+        created = true;
+        for (const char *name : {"aa", "bb", "cc"}) {
+            std::string path = std::string(kDir) + "/rdkfw010_" + name + "_package.json";
+            FILE *file = fopen(path.c_str(), "w");
+            ASSERT_NE(file, nullptr);
+            fprintf(file, "{\"name\":\"%s\",\"version\":\"1\"}", name);
+            fclose(file);
+            manifests.push_back(path);
+        }
+    }
+
+    void TearDown() override {
+        for (const std::string &path : manifests) {
+            unlink(path.c_str());
+        }
+        if (created) {
+            rmdir(kDir);
+        }
+        DeviceApiTestFixture::TearDown();
+    }
+
+    /* Guard bytes surround the output so any write outside the capacity is visible. */
+    std::string Collect(size_t capacity, size_t *length) {
+        std::string raw(capacity + 2, '#');
+        *length = GetInstalledBundles(&raw[0] + 1, capacity, "dlAppBundle");
+        EXPECT_EQ(raw.front(), '#');
+        EXPECT_EQ(raw.back(), '#');
+        return raw;
+    }
+
+    static bool IsRecord(const std::string &text) {
+        return text == "aa:1" || text == "bb:1" || text == "cc:1";
+    }
+};
+
+/* Run under valgrind --leak-check=full or ASan: the overflowing entry stops output but the remaining nodes must still be freed. */
+TEST_F(BundleManifestFixture, BundleBounds_OverflowingSecondEntryKeepsFirstAndFreesRemaining)
+{
+    size_t length = 0;
+    /* Room for one record, a separator and "xx:" but not the version byte. */
+    const std::string raw = Collect(9, &length);
+
+    EXPECT_EQ(length, kRecordLength);
+    EXPECT_EQ(raw[1 + length], '\0');
+    EXPECT_EQ(strlen(raw.c_str() + 1), length);
+    EXPECT_TRUE(IsRecord(raw.substr(1, length))) << raw.substr(1, length);
+}
+
+TEST_F(BundleManifestFixture, BundleBounds_ExhaustedImmediatelyBeforeSeparator)
+{
+    size_t length = 0;
+    /* One record leaves exactly the terminating byte, so no separator may be written. */
+    std::string raw = Collect(kRecordLength + 1, &length);
+    EXPECT_EQ(length, kRecordLength);
+    EXPECT_EQ(raw[1 + length], '\0');
+    EXPECT_TRUE(IsRecord(raw.substr(1, length))) << raw.substr(1, length);
+
+    /* A separator fits but the next record does not, so the separator must be rolled back. */
+    raw = Collect(kRecordLength + 2, &length);
+    EXPECT_EQ(length, kRecordLength);
+    EXPECT_EQ(raw[1 + length], '\0');
+    EXPECT_EQ(strlen(raw.c_str() + 1), length);
+    EXPECT_TRUE(IsRecord(raw.substr(1, length))) << raw.substr(1, length);
+}
+
+TEST_F(BundleManifestFixture, BundleBounds_ExactFitKeepsAllEntriesWithSeparators)
+{
+    size_t length = 0;
+    const size_t expected = 3 * kRecordLength + 2;
+    const std::string raw = Collect(expected + 1, &length);
+    const std::string output = raw.substr(1, length);
+
+    EXPECT_EQ(length, expected);
+    EXPECT_EQ(raw[1 + length], '\0');
+    EXPECT_EQ(output[kRecordLength], ',');
+    EXPECT_EQ(output[2 * kRecordLength + 1], ',');
+    for (const char *record : {"aa:1", "bb:1", "cc:1"}) {
+        EXPECT_NE(output.find(record), std::string::npos) << output;
+    }
+}
+
 TEST_F(DeviceApiTestFixture,TestName_bundle_Success)
 {
     int ret;
-    char pBundles[32] = {0};
+    char pBundles[400] = {0};
     ret = system("mkdir /tmp/certs;cp ca-store-update-bundle_package.json /tmp/certs/ ");
     EXPECT_NE(GetInstalledBundles(pBundles, sizeof(pBundles), "dlCertBundle"), 0);
     ret = system("rm -rf /tmp/certs/ ");
@@ -210,7 +346,7 @@ TEST_F(DeviceApiTestFixture,TestName_bundle_Success)
 TEST_F(DeviceApiTestFixture,TestName_bundle_rfcpath)
 {
     int ret;
-    char pBundles[32] = {0};
+    char pBundles[400] = {0};
     ret = system("mkdir /tmp/rfc;mkdir /tmp/rfc/certs; cp ca-store-update-bundle_package.json /tmp/rfc/certs/ ");
     EXPECT_NE(GetInstalledBundles(pBundles, sizeof(pBundles), "dlCertBundle"), 0);
     ret = system("rm -rf /tmp/rfc/certs/ ");
