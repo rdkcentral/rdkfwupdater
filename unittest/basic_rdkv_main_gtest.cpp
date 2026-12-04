@@ -78,6 +78,10 @@ extern "C" {
 
     int downloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl);
     int checkTriggerUpgrade(XCONFRES *response, const char *model_num, int upgrade_type);
+    int buildDirectCdnArtifactPaths(const char *artifact_url, const char *directory,
+                                    const char *artifact_file, const char *suffix,
+                                    char *url_buffer, size_t url_buffer_size,
+                                    char *path_buffer, size_t path_buffer_size);
     int processLegacyXconfResponse(XCONFRES *response, int *json_result);
     int getPeripheralProduct(char *buffer, size_t buffer_size);
     int DirectCDNDownload(XCONFRES *response, char *cur_img_name, DeviceProperty_t *device_info, int server_type, int *pHttp_code);
@@ -1109,6 +1113,26 @@ TEST(checkTriggerUpgradeTest, ReturnsZeroWhenSuccessful) {
 }
 */
 
+TEST(PeripheralPathSecurityTest, RejectsUnsafeTokensBeforeDownloads) {
+    NiceMock<MockDownloadFileOps> downloadMock;
+    NiceMock<DeviceUtilsMock> deviceMock;
+    auto *previousDownload = global_mockdownloadfileops_ptr;
+    auto *previousDevice = g_DeviceUtilsMock;
+    global_mockdownloadfileops_ptr = &downloadMock;
+    g_DeviceUtilsMock = &deviceMock;
+    EXPECT_CALL(downloadMock, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloadMock, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    char url[] = "https://mock.example.com";
+    const char *tokens[] = {"../XR11_firmware_1", "/tmp/XR11_firmware_1",
+        "nested/XR11_firmware_1", "nested\\XR11_firmware_1", "%2e%2e_XR11_firmware_1"};
+    for (const char *token : tokens) {
+        std::string input(token);
+        EXPECT_EQ(peripheral_firmware_dndl(url, &input[0]), -1);
+    }
+    global_mockdownloadfileops_ptr = previousDownload;
+    g_DeviceUtilsMock = previousDevice;
+}
+
 TEST(PeripheralFirmwareDndlTest, HandlesValidInput) {
 
     MockDownloadFileOps mockdownloadfileops;
@@ -1295,7 +1319,8 @@ TEST(checkTriggerUpgradeTest, PDRISuffixExactFitAndOverflowBoundaries) {
     EXPECT_CALL(external, isUpgradeInProgress()).WillRepeatedly(Return(false));
     EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).WillRepeatedly(Return(false));
     EXPECT_CALL(external, isPDRIEnable()).WillRepeatedly(Return(true));
-    EXPECT_CALL(external, checkPDRIUpgrade(_)).WillOnce(Return(true));
+    EXPECT_CALL(external, checkPDRIUpgrade(_)).WillOnce(Return(true));
+
     EXPECT_CALL(device, filePresentCheck(_)).WillRepeatedly(Return(-1));
     EXPECT_CALL(device, getDevicePropertyData(_, _, _)).WillRepeatedly(Return(-1));
     EXPECT_CALL(external, isDwnlBlock(_)).WillRepeatedly(Return(0));
@@ -2482,6 +2507,34 @@ TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_ParsesPerArtifactURLs)
     g_DeviceUtilsMock = nullptr;
 }
 
+/* GetJsonVal reports the full source length, so a value that fills the field must be rejected, not truncated. */
+TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_RejectsTruncatedUrls)
+{
+    DeviceUtilsMock localMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(true));
+
+    char product[128] = {0};
+    ASSERT_EQ(getPeripheralProduct(product, sizeof(product)), 0);
+    const std::string prefix = "https://cdn.example.com/";
+    const std::string fits(sizeof(((XCONFRES *)0)->firmwareUrl) - 1 - prefix.size(), 'A');
+    const std::string overflows(sizeof(((XCONFRES *)0)->firmwareUrl) - prefix.size(), 'A');
+    const std::string keys[] = {"firmware_URL", "additionalFwVerInfo_URL", std::string(product) + "_URL"};
+
+    for (const std::string &key : keys) {
+        XCONFRES accepted;
+        memset(&accepted, 0, sizeof(accepted));
+        std::string okJson = "{\"" + key + "\":\"" + prefix + fits + "\"}";
+        EXPECT_EQ(getXconfRespData(&accepted, &okJson[0]), 0) << key;
+
+        XCONFRES rejected;
+        memset(&rejected, 0, sizeof(rejected));
+        std::string badJson = "{\"" + key + "\":\"" + prefix + overflows + "\"}";
+        EXPECT_EQ(getXconfRespData(&rejected, &badJson[0]), -1) << key;
+    }
+    g_DeviceUtilsMock = &Deviceglobal;
+}
+
 TEST(DirectCDNParsingTest, RejectsTruncatedFirmwareAndPDRIFilenamesFromRawJson)
 {
     NiceMock<DeviceUtilsMock> localMock;
@@ -2918,6 +2971,7 @@ TEST(DirectCDNBypassTest, DirectCDN_SuccessNoFallbackNeeded) {
  * When downloadFile returns 0 and HTTP 200, checkTriggerUpgrade returns success.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Success_ReturnsZero) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2959,6 +3013,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Success_ReturnsZero) {
  * Network connectivity issue (curl error 7) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_TransientCurlError_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3001,6 +3056,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_TransientCurlError_ReturnsRetryErr) {
  * CURLTIMEOUT (28) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Timeout_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3043,6 +3099,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Timeout_ReturnsRetryErr) {
  * CURL_LOW_BANDWIDTH (18) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_LowBandwidth_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3084,6 +3141,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_LowBandwidth_ReturnsRetryErr) {
  * Server-side Service Unavailable is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Http503_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3125,6 +3183,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Http503_ReturnsRetryErr) {
  * HTTP Not Found is classified as non-retryable permanent failure.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Http404_ReturnsPermanentFailure) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3194,6 +3253,7 @@ TEST(DirectCDNRetryTest, PerArtifact_EmptyFilename_SkipsAndReturnsZero) {
  * Validates PDRI path uses pdriUrl correctly.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_Success_ReturnsZero) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3235,6 +3295,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_Success_ReturnsZero) {
  * DNS resolution failure is classified as retryable for PDRI.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_TransientError_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3338,6 +3399,72 @@ protected:
         g_DeviceUtilsMock = &Deviceglobal;
     }
 };
+
+/* Direct CDN uses a separate per-artifact route, so reject traversal before invoking its downloader. */
+TEST_F(DirectCDNOrchestratorTest, PeripheralTraversalRejectedBeforeDownload) {
+    XCONFRES response;
+    memset(&response, 0, sizeof(response));
+    strncpy(response.remCtrlUrl, "https://cdn.example.com/peripheral.tgz", sizeof(response.remCtrlUrl) - 1);
+    strncpy(response.peripheralFirmwares, "../XR11_firmware_1", sizeof(response.peripheralFirmwares) - 1);
+
+    EXPECT_CALL(mockexternal, isUpgradeInProgress()).WillOnce(Return(false));
+    EXPECT_CALL(mockfileops, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(mockfileops, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&response, "testModel", PERIPHERAL_UPGRADE), -1);
+}
+
+TEST(DirectCDNArtifactPathTest, AcceptsExactFitUrlAndDestination) {
+    char url_buffer[10];
+    char path_buffer[6];
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", "/d", "fw", "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), 0);
+    EXPECT_STREQ(url_buffer, "https://x");
+    EXPECT_STREQ(path_buffer, "/d/fw");
+}
+
+TEST(DirectCDNArtifactPathTest, RejectsUrlTruncation) {
+    char url_buffer[9];
+    char path_buffer[6];
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", "/d", "fw", "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), -1);
+    EXPECT_STREQ(url_buffer, "");
+    EXPECT_STREQ(path_buffer, "");
+}
+
+TEST(DirectCDNArtifactPathTest, RejectsDestinationTruncation) {
+    char url_buffer[10];
+    char path_buffer[5];
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", "/d", "fw", "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), -1);
+    EXPECT_STREQ(url_buffer, "");
+    EXPECT_STREQ(path_buffer, "");
+}
+
+/* The destination is later copied into the 128-byte FileDwnl_t.pathname, so a larger caller buffer must not widen the limit. */
+TEST(DirectCDNArtifactPathTest, RejectsDestinationBeyondDownloaderPathname) {
+    char url_buffer[64];
+    char path_buffer[512];
+    const std::string directory = "/opt/CDL";
+    const std::string fits(DWNL_PATH_FILE_LEN - 1 - directory.size() - 1, 'A');
+    const std::string overflows = fits + "A";
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", directory.c_str(), fits.c_str(), "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), 0);
+    EXPECT_EQ(strlen(path_buffer), (size_t)DWNL_PATH_FILE_LEN - 1);
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", directory.c_str(), overflows.c_str(), "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), -1);
+    EXPECT_STREQ(url_buffer, "");
+    EXPECT_STREQ(path_buffer, "");
+}
 
 TEST_F(DirectCDNOrchestratorTest, RejectsArtifactDestinationsTooLongForDownloaderPathname) {
     EXPECT_CALL(mockexternal, isUpgradeInProgress()).Times(2).WillRepeatedly(Return(false));
@@ -3656,6 +3783,7 @@ TEST(LegacyPeripheralRouteTest, UpdatesContextRouteForInitialDownloadAndRetry) {
  * to the local save path.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenNoBinSuffix_AppendsBinToPath) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3700,6 +3828,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenNoBinSuffix_AppendsBinToPath) {
  * double-append (no .bin.bin in the local save path).
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenBinSuffixPresent_PathUnchanged) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3745,6 +3874,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenBinSuffixPresent_PathUnchanged) {
  * as retryable so the orchestrator can re-query XConf for fresh URLs.
  */
 TEST(DirectCDNRetryTest, PerArtifact_WhenHttp403Received_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
