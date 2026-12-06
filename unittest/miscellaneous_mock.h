@@ -6,6 +6,9 @@
 #ifndef GTEST_BASIC
 #include <functional>
 #endif
+#ifndef GTEST_BASIC
+#include <functional>
+#endif
 
 #include "miscellaneous.h"
 #include "rdkv_upgrade.h"

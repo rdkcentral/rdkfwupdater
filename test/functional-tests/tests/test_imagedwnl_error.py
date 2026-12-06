@@ -57,9 +57,10 @@ def test_dwnl_firmware_error_test():
     rename_file(SWUPDATE_CONF_FILE, INVALID_SWUPDATE_CONF_FILE)
     rename_file(BKUP_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
 
-    #ERROR_MSG1 = "retryDownload : Direct Image upgrade connection return: retry=2"
-    #assert grep_log_file("/opt/logs/swupdate.txt.0", ERROR_MSG1), f"Expected '{ERROR_MSG1}' in log file."
-    assert result.returncode == 0
+    # A rejected XConf response must be reported as a nonzero exit status
+    # instead of being treated as a successful no-op.
+    assert b"Invalid JSON Response." in result.stdout
+    assert result.returncode != 0
 
 @pytest.mark.run(order=14)
 def test_dwnl_firmware_invalidpci_test():
