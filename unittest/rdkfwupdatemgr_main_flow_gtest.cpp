@@ -1301,6 +1301,7 @@ TEST_P(PeripheralFirmwareDaemonRollbackTest, PersistsOnlySuccessfulDownloads) {
     char peripheralList[] = "QRA_firmware_1,QRB_firmware_2,QRC_firmware_3";
     std::vector<std::string> requestedUrls;
     const std::pair<int, int> failure = GetParam();
+    TestFileCreate(TEST_DOWNLOADED_PERIPHERAL_VERS, "previous_firmware.tgz");
 
     upgradeRequestTestHandler = [&requestedUrls, failure](const RdkUpgradeContext_t* context,
                                                         void**, int* httpCode) {
@@ -1319,7 +1320,7 @@ TEST_P(PeripheralFirmwareDaemonRollbackTest, PersistsOnlySuccessfulDownloads) {
     EXPECT_EQ(requestedUrls, expectedUrls);
     EXPECT_TRUE(FileExists(TEST_DOWNLOADED_PERIPHERAL_VERS));
     EXPECT_EQ(ReadFileContent(TEST_DOWNLOADED_PERIPHERAL_VERS),
-              "QRA_firmware_1.tgz,QRC_firmware_3.tgz");
+              "previous_firmware.tgz,QRA_firmware_1.tgz,QRC_firmware_3.tgz");
 }
 
 INSTANTIATE_TEST_SUITE_P(DownloadFailures, PeripheralFirmwareDaemonRollbackTest,

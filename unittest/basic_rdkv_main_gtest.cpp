@@ -1166,6 +1166,7 @@ protected:
 TEST_P(PeripheralFirmwareCliRollbackTest, PersistsOnlySuccessfulDownloads) {
     char cloudBaseUrl[] = "https://cloud.example.com/firmwares";
     char peripheralList[] = "QRA_firmware_1,QRB_firmware_2,QRC_firmware_3";
+    ASSERT_TRUE(WriteTextFile("/tmp/downloaded_peripheral_versions.txt", "previous_firmware.tgz"));
     const std::pair<int, int> failure = GetParam();
     const int failedAttempts = failure.first == CURL_LOW_BANDWIDTH ? 1 + RETRY_COUNT : 1;
     InSequence sequence;
@@ -1187,7 +1188,7 @@ TEST_P(PeripheralFirmwareCliRollbackTest, PersistsOnlySuccessfulDownloads) {
     ASSERT_TRUE(input.is_open());
     const std::string recordedList((std::istreambuf_iterator<char>(input)),
                                    std::istreambuf_iterator<char>());
-    EXPECT_EQ(recordedList, "QRA_firmware_1.tgz,QRC_firmware_3.tgz");
+    EXPECT_EQ(recordedList, "previous_firmware.tgz,QRA_firmware_1.tgz,QRC_firmware_3.tgz");
 }
 
 INSTANTIATE_TEST_SUITE_P(DownloadFailures, PeripheralFirmwareCliRollbackTest,
