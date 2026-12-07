@@ -18,6 +18,9 @@
 
 #include <gmock/gmock.h>
 #include <functional>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include "miscellaneous.h"
 #include "rdkv_upgrade.h"  // For RdkUpgradeContext_t
 #include "rfcinterface.h"  // For Rfc_t definition
@@ -497,11 +500,37 @@ extern "C" {
         return 0;
     }
 
-    int GetFileContents(const char *filename, char **buffer, size_t *size) {
-        if (global_mockexternal_ptr == nullptr) {
-            return -1;
+    size_t GetFileContents(char **buffer, const char *filename) {
+        if (buffer == nullptr || filename == nullptr) {
+            return 0;
         }
-        return global_mockexternal_ptr->GetFileContents(filename, buffer, size);
+        *buffer = nullptr;
+        FILE *file = fopen(filename, "rb");
+        if (file == nullptr || fseek(file, 0, SEEK_END) != 0) {
+            if (file != nullptr) {
+                fclose(file);
+            }
+            return 0;
+        }
+        long fileSize = ftell(file);
+        if (fileSize < 0 || fseek(file, 0, SEEK_SET) != 0) {
+            fclose(file);
+            return 0;
+        }
+        char *contents = static_cast<char *>(malloc(static_cast<size_t>(fileSize) + 1));
+        if (contents == nullptr) {
+            fclose(file);
+            return 0;
+        }
+        size_t bytesRead = fread(contents, 1, static_cast<size_t>(fileSize), file);
+        fclose(file);
+        if (bytesRead != static_cast<size_t>(fileSize)) {
+            free(contents);
+            return 0;
+        }
+        contents[bytesRead] = '\0';
+        *buffer = contents;
+        return bytesRead;
     }
 
     int GetFirmwareVersion(char *buffer, size_t size) {
