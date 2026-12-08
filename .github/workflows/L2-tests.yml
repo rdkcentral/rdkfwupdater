@@ -17,13 +17,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v2
 
-      - name: Checkout MockXConf multi-remote fixtures
-        uses: actions/checkout@v4
-        with:
-          repository: rdkcentral/docker-device-mgt-service-test
-          ref: topic/RDKEMW-24384-legacy-multi-remote
-          path: docker-device-mgt-service-test
-
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v2
         with:
@@ -36,17 +29,12 @@ jobs:
 
       - name: Pull docker images
         run: |
+          docker pull ghcr.io/rdkcentral/docker-device-mgt-service-test/mockxconf:latest
           docker pull ghcr.io/rdkcentral/docker-device-mgt-service-test/native-platform:latest
-
-      - name: Build MockXConf with legacy multi-remote fixtures
-        run: |
-          docker build -t local/mockxconf:legacy-multi-remote \
-            -f docker-device-mgt-service-test/mock-xconf/Dockerfile \
-            docker-device-mgt-service-test/mock-xconf
 
       - name: Start mock-xconf service with mTLS enabled
         run: |
-          docker run -d --name mockxconf -p 50050:50050 -p 50051:50051 -p 50052:50052 -e ENABLE_MTLS=true -v ${{ github.workspace }}:/mnt/L2_CONTAINER_SHARED_VOLUME local/mockxconf:legacy-multi-remote
+          docker run -d --name mockxconf -p 50050:50050 -p 50051:50051 -p 50052:50052 -e ENABLE_MTLS=true -v ${{ github.workspace }}:/mnt/L2_CONTAINER_SHARED_VOLUME ghcr.io/rdkcentral/docker-device-mgt-service-test/mockxconf:latest
 
       - name: Start l2-container service with mTLS enabled
         run: |
