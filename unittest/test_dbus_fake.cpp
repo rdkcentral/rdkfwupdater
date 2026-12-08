@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 Comcast Cable Communications Management, LLC
+ * Copyright 2025 Comcast Cable Communications Management, LLC
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -42,6 +42,10 @@
 
 #include <gio/gio.h>
 #include <glib.h>
+#include <dlfcn.h>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -52,6 +56,8 @@
 namespace FakeDBus {
     // Track if signal was emitted
     static bool g_emit_called = false;
+    static std::mutex g_signal_mutex;
+    static std::condition_variable g_signal_cond;
     
     // Track last emitted signal parameters
     static guint64 g_last_handler_id = 0;
@@ -82,6 +88,8 @@ namespace FakeDBus {
 // ============================================================================
 
 namespace FakeFileIO {
+    static std::mutex g_file_mutex;
+    static std::condition_variable g_file_cond;
     static bool g_file_exists = false;
     static std::string g_file_content;
     static int g_fopen_call_count = 0;
@@ -98,6 +106,7 @@ extern "C" {
  * @brief Reset fake D-Bus state between tests
  */
 void fake_dbus_reset() {
+    std::lock_guard<std::mutex> lock(FakeDBus::g_signal_mutex);
     FakeDBus::g_emit_called = false;
     FakeDBus::g_last_handler_id = 0;
     FakeDBus::g_last_firmware_name.clear();
@@ -114,7 +123,15 @@ void fake_dbus_reset() {
  * @brief Check if signal was emitted
  */
 bool fake_dbus_was_signal_emitted() {
+    std::lock_guard<std::mutex> lock(FakeDBus::g_signal_mutex);
     return FakeDBus::g_emit_called;
+}
+
+bool fake_dbus_wait_for_signal(unsigned int timeout_ms) {
+    std::unique_lock<std::mutex> lock(FakeDBus::g_signal_mutex);
+    return FakeDBus::g_signal_cond.wait_for(
+        lock, std::chrono::milliseconds(timeout_ms),
+        [] { return FakeDBus::g_emit_called; });
 }
 
 /**
@@ -163,7 +180,13 @@ int fake_dbus_get_signal_count() {
  * @brief Get last emitted status as integer
  */
 gint32 fake_dbus_get_last_status_int() {
-    // Try to parse status string as integer
+    if (FakeDBus::g_last_status == "COMPLETED") {
+        return 2;
+    }
+    if (FakeDBus::g_last_status == "INPROGRESS" ||
+        FakeDBus::g_last_status == "NOTSTARTED") {
+        return 0;
+    }
     if (!FakeDBus::g_last_status.empty()) {
         return atoi(FakeDBus::g_last_status.c_str());
     }
@@ -217,7 +240,11 @@ gboolean g_dbus_connection_emit_signal(
     (void)signal_name;          // Unused
     
     // Mark that signal was emitted
-    FakeDBus::g_emit_called = true;
+    {
+        std::lock_guard<std::mutex> lock(FakeDBus::g_signal_mutex);
+        FakeDBus::g_emit_called = true;
+    }
+    FakeDBus::g_signal_cond.notify_all();
     
     // Simulate failure if configured
     if (FakeDBus::g_should_fail) {
@@ -362,6 +389,7 @@ extern "C" {
  * @brief Reset file I/O fake state
  */
 void fake_fileio_reset() {
+    std::lock_guard<std::mutex> lock(FakeFileIO::g_file_mutex);
     FakeFileIO::g_file_exists = false;
     FakeFileIO::g_file_content.clear();
     FakeFileIO::g_fopen_call_count = 0;
@@ -372,6 +400,7 @@ void fake_fileio_reset() {
  * @brief Set fake progress file content
  */
 void fake_fileio_set_progress_file(const char* content) {
+    std::lock_guard<std::mutex> lock(FakeFileIO::g_file_mutex);
     FakeFileIO::g_file_exists = (content != nullptr);
     if (content) {
         FakeFileIO::g_file_content = content;
@@ -384,7 +413,15 @@ void fake_fileio_set_progress_file(const char* content) {
  * @brief Get fopen call count (for verification)
  */
 int fake_fileio_get_fopen_count() {
+    std::lock_guard<std::mutex> lock(FakeFileIO::g_file_mutex);
     return FakeFileIO::g_fopen_call_count;
+}
+
+bool fake_fileio_wait_for_open(unsigned int timeout_ms) {
+    std::unique_lock<std::mutex> lock(FakeFileIO::g_file_mutex);
+    return FakeFileIO::g_file_cond.wait_for(lock, std::chrono::milliseconds(timeout_ms), [] {
+        return FakeFileIO::g_fopen_call_count > 0;
+    });
 }
 
 /**
@@ -401,7 +438,9 @@ int fake_fileio_get_usleep_count() {
  */
 FILE* fopen(const char* path, const char* mode) {
     if (path && strcmp(path, "/opt/curl_progress") == 0) {
+        std::lock_guard<std::mutex> lock(FakeFileIO::g_file_mutex);
         FakeFileIO::g_fopen_call_count++;
+        FakeFileIO::g_file_cond.notify_all();
         
         if (!FakeFileIO::g_file_exists) {
             return nullptr;  // File doesn't exist
@@ -416,9 +455,16 @@ FILE* fopen(const char* path, const char* mode) {
         }
         return tmp;
     }
-    
-    // For all other files, return NULL (tests should not need other files)
-    return nullptr;
+
+    // Forward all other file opens to the real libc fopen so normal file-based
+    // tests continue to work while /opt/curl_progress remains controllable.
+    using RealFopen = FILE* (*)(const char*, const char*);
+    static RealFopen real_fopen = nullptr;
+    if (real_fopen == nullptr) {
+        real_fopen = reinterpret_cast<RealFopen>(dlsym(RTLD_NEXT, "fopen"));
+    }
+
+    return real_fopen ? real_fopen(path, mode) : nullptr;
 }
 
 } // extern "C"

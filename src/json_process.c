@@ -22,6 +22,7 @@
 #include "download_status_helper.h"
 #include "device_status_helper.h"
 #include "iarmInterface.h"
+#include "rfcinterface.h"
 #ifndef GTEST_ENABLE
 #include "rdk_fwdl_utils.h"
 #include "system_utils.h"
@@ -32,16 +33,78 @@
 #include "device_api.h"
 
 #ifndef HANDLER_TEST_ONLY
-// TODO: Convert to array of function pointer calls to reduce size of this function
+/*
+ * Append one key/value pair to the URL-encoded XConf request.
+ *
+ * The request is built incrementally, so this helper receives the output
+ * capacity and current length.  It checks snprintf's complete-write result
+ * before advancing the length, preventing truncated requests and out-of-bounds
+ * writes when a field or the aggregate request does not fit.
+ */
+static bool appendXconfField(char *output, size_t capacity, size_t *length,
+                             const char *key, const char *value)
+{
+    int written;
+    int required;
+    size_t remaining;
+    size_t current_length;
+
+    if (output == NULL || length == NULL || key == NULL || value == NULL) {
+        SWLOG_ERROR("createJsonString: cannot append field: output, length, key, or value is NULL\n");
+        return false;
+    }
+
+    current_length = *length;
+    required = snprintf(NULL, 0, "%s%s=%s", current_length ? "&" : "", key, value);
+    if (required < 0) {
+        SWLOG_ERROR("createJsonString: cannot measure field=%s formatting failed\n", key);
+        return false;
+    }
+
+    if (current_length >= capacity) {
+        SWLOG_ERROR("createJsonString: reject field=%s request_len=%zu value_len=%zu "
+                    "field_bytes=%zu required_bytes=%zu remaining_bytes=0 capacity=%zu\n",
+                    key, current_length, strlen(value), (size_t)required,
+                    (size_t)required + 1, capacity);
+        return false;
+    }
+    remaining = capacity - current_length;
+    SWLOG_INFO("createJsonString: field=%s request_len=%zu value_len=%zu "
+               "field_bytes=%d required_bytes=%zu remaining_bytes=%zu capacity=%zu\n",
+               key, current_length, strlen(value), required, (size_t)required + 1,
+               remaining, capacity);
+    if ((size_t)required >= remaining) {
+        SWLOG_ERROR("createJsonString: reject field=%s request_len=%zu value_len=%zu "
+                    "field_bytes=%d required_bytes=%zu remaining_bytes=%zu capacity=%zu\n",
+                    key, current_length, strlen(value), required,
+                    (size_t)required + 1, remaining, capacity);
+        return false;
+    }
+    written = snprintf(output + current_length, remaining, "%s%s=%s",
+                       current_length ? "&" : "", key, value);
+    if (written < 0 || written != required) {
+        SWLOG_ERROR("createJsonString: append field=%s formatting failed after sizing "
+                    "request_len=%zu required_bytes=%zu remaining_bytes=%zu capacity=%zu\n",
+                    key, current_length, (size_t)required + 1, remaining, capacity);
+        return false;
+    }
+    *length = current_length + (size_t)written;
+    SWLOG_INFO("createJsonString: appended field=%s request_len=%zu\n", key, *length);
+    return true;
+}
+
 size_t createJsonString( char *pPostFieldOut, size_t szPostFieldOut )
 {
-    char *pTmpPost = pPostFieldOut;     // keep original pointer in case needed
-    size_t len, totlen = 0, remainlen;
+    size_t len, totlen = 0;
     int ret = -1;
-    char tmpbuf[400];
+    char tmpbuf[400] = {0};
     char cpuarch[16];
     char devicename[32];
-   
+
+    if (pPostFieldOut == NULL || szPostFieldOut == 0) {
+        return XCONF_REQUEST_BUILD_FAILED;
+    }
+    pPostFieldOut[0] = '\0';
     cpuarch[0] = 0;
     devicename[0] = 0;
     ret = getDevicePropertyData("CPU_ARCH", cpuarch, sizeof(cpuarch));
@@ -58,206 +121,116 @@ size_t createJsonString( char *pPostFieldOut, size_t szPostFieldOut )
     }
 
     len = GetEstbMac( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "eStbMac=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "eStbMac", tmpbuf)) {
+        goto build_failed;
     }
     len = GetFirmwareVersion( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( pTmpPost + totlen, remainlen, "firmwareVersion=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "firmwareVersion", tmpbuf)) {
+        goto build_failed;
     }
     len = GetAdditionalFwVerInfo( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "additionalFwVerInfo=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "additionalFwVerInfo", tmpbuf)) {
+        goto build_failed;
     }
     len = GetBuildType( tmpbuf, sizeof(tmpbuf), NULL );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "env=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "env", tmpbuf)) {
+        goto build_failed;
     }
-    SWLOG_INFO("Calling GetModelNum function\n");
-    len = GetModelNum( tmpbuf, sizeof(tmpbuf) );
-    if( len )
+#if defined(IARM_ENABLED)
+    SWLOG_INFO("Calling GetModelNameUsingMFR function\n");
+    len = GetModelNameUsingMFR(tmpbuf, sizeof(tmpbuf));
+    if (!len)
     {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "model=%s", tmpbuf );
+        SWLOG_ERROR("GetModelNameUsingMFR failed, falling back to GetModelNum\n");
+        len = GetModelNum(tmpbuf, sizeof(tmpbuf));
+    }
+#else
+    SWLOG_INFO("Calling GetModelNum function\n");
+    len = GetModelNum(tmpbuf, sizeof(tmpbuf));
+#endif
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "model", tmpbuf)) {
+        goto build_failed;
     }
     len = GetMFRName( tmpbuf, sizeof(tmpbuf) ); 
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "manufacturer=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "manufacturer", tmpbuf)) {
+        goto build_failed;
     }
     len = GetPartnerId( tmpbuf, sizeof(tmpbuf) );
     if( len )
     {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
+        if (!appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "partnerId", tmpbuf) ||
+            !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "activationInProgress", "false")) {
+            goto build_failed;
         }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "partnerId=%s", tmpbuf );
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "&activationInProgress=false" );
     }
     else    // there's no partner ID (kind of impossible since there's a default
     {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
+        if (!appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "activationInProgress", "true")) {
+            goto build_failed;
         }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "activationInProgress=true" );
     }
     len = GetOsClass( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "osClass=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "osClass", tmpbuf)) {
+        goto build_failed;
     }
     len = GetAccountID( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "accountId=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "accountId", tmpbuf)) {
+        goto build_failed;
     }
     len = GetExperience( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "experience=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "experience", tmpbuf)) {
+        goto build_failed;
     }
     len = GetMigrationReady( tmpbuf, sizeof(tmpbuf) );
-     if( len )
-     {
-         if( totlen )
-         {
-             *(pTmpPost + totlen) = '&';
-             ++totlen;
-         }
-         remainlen = szPostFieldOut - totlen;
-         totlen += snprintf( (pTmpPost + totlen), remainlen, "migrationReady=%s", tmpbuf );
-     }
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "migrationReady", tmpbuf)) {
+        goto build_failed;
+    }
     len = GetSerialNum( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "serial=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "serial", tmpbuf)) {
+        goto build_failed;
     }
     len = GetUTCTime( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "localtime=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "localtime", tmpbuf)) {
+        goto build_failed;
     }
+    tmpbuf[0] = '\0';
     len = GetInstalledBundles( tmpbuf, sizeof(tmpbuf), "dlCertBundle" );
-    if( totlen )
-    {
-        *(pTmpPost + totlen) = '&';
-        ++totlen;
+    if (!appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "dlCertBundle", tmpbuf)) {
+        goto build_failed;
     }
-    remainlen = szPostFieldOut - totlen;
-    totlen += snprintf( (pTmpPost + totlen), remainlen, "dlCertBundle=%s", tmpbuf );
+    tmpbuf[0] = '\0';
     len = GetInstalledBundles( tmpbuf, sizeof(tmpbuf), "dlAppBundle" );
-    if( totlen )
-    {
-        *(pTmpPost + totlen) = '&';
-        ++totlen;
+    if (!appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "dlAppBundle", tmpbuf)) {
+        goto build_failed;
     }
-    remainlen = szPostFieldOut - totlen;
-    totlen += snprintf( (pTmpPost + totlen), remainlen, "dlAppBundle=%s", tmpbuf );
+    tmpbuf[0] = '\0';
     len = GetRdmManifestVersion( tmpbuf, sizeof(tmpbuf) );
-    if( totlen )
-    {
-        *(pTmpPost + totlen) = '&';
-        ++totlen;
+    if (!appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "rdmCatalogueVersion", tmpbuf)) {
+        goto build_failed;
     }
-    remainlen = szPostFieldOut - totlen;
-    totlen += snprintf( (pTmpPost + totlen), remainlen, "rdmCatalogueVersion=%s", tmpbuf );
     //TODO: WAREHOUSE_ENV="$RAMDISK_PATH/warehouse_mode_active" this is not present then call
     len = GetTimezone( tmpbuf, cpuarch, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
-        }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "timezone=%s", tmpbuf );
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "timezone", tmpbuf)) {
+        goto build_failed;
     }
     waitForNtp(); // Waiting for ntp server to start
     len = GetCapabilities( tmpbuf, sizeof(tmpbuf) );
-    if( len )
-    {
-        if( totlen )
-        {
-            *(pTmpPost + totlen) = '&';
-            ++totlen;
+    if (len && !appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "capabilities", tmpbuf)) {
+        goto build_failed;
+    }
+    if( isInStateRed() ) {
+        if (!appendXconfField(pPostFieldOut, szPostFieldOut, &totlen, "recovery", "true")) {
+            goto build_failed;
         }
-        remainlen = szPostFieldOut - totlen;
-        totlen += snprintf( (pTmpPost + totlen), remainlen, "capabilities=%s", tmpbuf );
     }
     SWLOG_INFO( "createJsonString: totlen = %zu\n%s\n", totlen, pPostFieldOut );
     return totlen;
+
+build_failed:
+    pPostFieldOut[0] = '\0';
+    SWLOG_ERROR("createJsonString: request rejected at accumulated_length=%zu capacity=%zu; "
+                "output cleared and no request will be sent\n", totlen, szPostFieldOut);
+    return XCONF_REQUEST_BUILD_FAILED;
 }
 #endif
 
@@ -265,19 +238,73 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
 {
     JSON *pJson = NULL;
     int ret = -1;
+    size_t filenameLength;
     if( pResponse != NULL )
     {
         pJson = ParseJsonStr( pJsonStr );
         if( pJson != NULL )
         {
-            GetJsonVal( pJson, "firmwareDownloadProtocol", pResponse->cloudProto, sizeof(pResponse->cloudProto) );
-            GetJsonVal( pJson, "firmwareFilename", pResponse->cloudFWFile, sizeof(pResponse->cloudFWFile) );
-            GetJsonVal( pJson, "firmwareLocation", pResponse->cloudFWLocation, sizeof(pResponse->cloudFWLocation) );
-            GetJsonVal( pJson, "firmwareVersion", pResponse->cloudFWVersion, sizeof(pResponse->cloudFWVersion) );
-            GetJsonVal( pJson, "rebootImmediately", pResponse->cloudImmediateRebootFlag, sizeof(pResponse->cloudImmediateRebootFlag) );
-            GetJsonVal( pJson, "additionalFwVerInfo", pResponse->cloudPDRIVersion, sizeof(pResponse->cloudPDRIVersion) );
-            GetJsonVal( pJson, "delayDownload", pResponse->cloudDelayDownload, sizeof(pResponse->cloudDelayDownload) );
-            GetJsonValContaining( pJson, "remCtrl", pResponse->peripheralFirmwares, sizeof(pResponse->peripheralFirmwares) );
+            GetJsonVal(pJson, "firmwareDownloadProtocol", pResponse->cloudProto,
+                       sizeof(pResponse->cloudProto));
+            filenameLength = GetJsonVal(pJson, "firmwareFilename", pResponse->cloudFWFile,
+                                        sizeof(pResponse->cloudFWFile));
+            if (filenameLength >= sizeof(pResponse->cloudFWFile)) {
+                SWLOG_ERROR("getXconfRespData: firmwareFilename exceeds response field capacity\n");
+                FreeJson(pJson);
+                return -1;
+            }
+            GetJsonVal(pJson, "firmwareLocation", pResponse->cloudFWLocation,
+                       sizeof(pResponse->cloudFWLocation));
+            GetJsonVal(pJson, "firmwareVersion", pResponse->cloudFWVersion,
+                       sizeof(pResponse->cloudFWVersion));
+            GetJsonVal(pJson, "rebootImmediately", pResponse->cloudImmediateRebootFlag,
+                       sizeof(pResponse->cloudImmediateRebootFlag));
+            filenameLength = GetJsonVal(pJson, "additionalFwVerInfo", pResponse->cloudPDRIVersion,
+                                        sizeof(pResponse->cloudPDRIVersion));
+            if (filenameLength >= sizeof(pResponse->cloudPDRIVersion)) {
+                SWLOG_ERROR("getXconfRespData: additionalFwVerInfo exceeds response field capacity\n");
+                FreeJson(pJson);
+                return -1;
+            }
+            GetJsonVal(pJson, "delayDownload", pResponse->cloudDelayDownload,
+                       sizeof(pResponse->cloudDelayDownload));
+
+            if (isDirectCDNEnabled()) {
+                /* Direct CDN mode: parse per-artifact URLs */
+                //TODO : Check the cases where we have multiple firmware images for the same model
+                GetJsonVal( pJson, "firmware_URL", pResponse->firmwareUrl, sizeof(pResponse->firmwareUrl) );
+                GetJsonVal( pJson, "additionalFwVerInfo_URL", pResponse->pdriUrl, sizeof(pResponse->pdriUrl) );
+
+                /* XConf names the Direct CDN peripheral field from the product ID. */
+                char peripheral_product[128] = {0};
+                char peripheral_product_url[134] = {0};
+                int peri_ret = getPeripheralProduct(peripheral_product, sizeof(peripheral_product));
+                if (peri_ret != -1 && peripheral_product[0] != '\0') {
+                    snprintf(peripheral_product_url, sizeof(peripheral_product_url), "%s_URL", peripheral_product);
+                    filenameLength = GetJsonVal(pJson, peripheral_product, pResponse->peripheralFirmwares,
+                                                sizeof(pResponse->peripheralFirmwares));
+                    if (filenameLength >= sizeof(pResponse->peripheralFirmwares)) {
+                        SWLOG_ERROR("getXconfRespData: Direct CDN peripheral filename exceeds response field capacity\n");
+                        FreeJson(pJson);
+                        return -1;
+                    }
+                    SWLOG_INFO("remctrl with buf %s= %s\n", peripheral_product, pResponse->peripheralFirmwares);
+                    GetJsonVal(pJson, peripheral_product_url, pResponse->remCtrlUrl,
+                               sizeof(pResponse->remCtrlUrl));
+                    SWLOG_INFO("remctrl with buf url %s= %s\n", peripheral_product_url, pResponse->remCtrlUrl);
+                }
+            } else {
+                /* Legacy mode combines all remCtrl values into one bounded field. */
+                filenameLength = GetJsonValContaining(pJson, "remCtrl", pResponse->peripheralFirmwares,
+                                                      sizeof(pResponse->peripheralFirmwares));
+                /* The legacy caller appends a comma, so reserve that byte plus NUL here. */
+                if (filenameLength >= sizeof(pResponse->peripheralFirmwares) - 1) {
+                    SWLOG_ERROR("getXconfRespData: peripheral firmware list leaves no room for delimiter\n");
+                    FreeJson(pJson);
+                    return -1;
+                }
+            }
+
             t2ValNotify("SYST_INFO_PRXR_Ver_split", pResponse->peripheralFirmwares);
             GetJsonVal( pJson, "dlCertBundle", pResponse->dlCertBundle, sizeof(pResponse->dlCertBundle) );
             GetJsonVal( pJson, "dlAppBundle", pResponse->dlAppBundle, sizeof(pResponse->dlAppBundle) );
@@ -299,7 +326,7 @@ int getXconfRespData( XCONFRES *pResponse, char *pJsonStr )
 bool validateImage(const char *image_name, const char *model)
 {
     bool status = false;
-    if (image_name == NULL || model == NULL) {
+    if (!isFirmwareFilenameValid(image_name) || model == NULL) {
         SWLOG_INFO("%s: parameter is NULL\n", __FUNCTION__);
         return status;
     }
@@ -325,12 +352,23 @@ int processJsonResponse(XCONFRES *response, const char *myfwversion, const char 
     char current_img[64];
     FILE *fp = NULL;
     int ret = -1;
+    BUILDTYPE eBuildType;
+    char buf[64];
+    bool is_dev_build = false;
 
     last_dwnl_img[0] = 0;
     current_img[0] = 0;
 
     if( response != NULL && myfwversion != NULL && model != NULL )
     {
+        /* Reject both PCI and PDRI names before URL/catalogue files, bundle
+         * processing, telemetry or any later upgrade side effect is reached. */
+        if (!isFirmwareFilenameValid(response->cloudFWFile) ||
+            (response->cloudPDRIVersion[0] != '\0' &&
+             !isFirmwareFilenameValid(response->cloudPDRIVersion))) {
+            SWLOG_ERROR("processJsonResponse: rejected unsafe firmware filename\n");
+            return -1;
+        }
         makeHttpHttps( response->cloudFWLocation, sizeof(response->cloudFWLocation) );
         makeHttpHttps( response->ipv6cloudFWLocation, sizeof(response->ipv6cloudFWLocation) );
         //check_pdri = isPDRIEnable(); 
@@ -360,7 +398,18 @@ int processJsonResponse(XCONFRES *response, const char *myfwversion, const char 
             fprintf( fp, "%s\n", response->rdmCatalogueVersion );
             fclose( fp );
         }
-        if (response->dlCertBundle[0] != 0 || response->dlAppBundle[0] != '\0') {
+
+        if (GetBuildType(buf, sizeof(buf), &eBuildType) > 0 &&
+                    (eBuildType != ePROD) && (eBuildType != eUNKNOWN)) {
+            is_dev_build = true;
+        }
+
+	FILE *bundleFp = NULL;
+        if (is_dev_build) {
+            bundleFp = fopen("/opt/rdm-versioned-packages.conf", "r");
+        }
+
+        if (response->dlCertBundle[0] != '\0' || response->dlAppBundle[0] != '\0' || bundleFp != NULL) {
             SWLOG_INFO("Calling rdm Versioned_app download to process bundle update\n");
 	    
 	    char dlBundle[1024] = {0};
@@ -369,6 +418,10 @@ int processJsonResponse(XCONFRES *response, const char *myfwversion, const char 
             if (response->dlCertBundle[0] != '\0') {
                 int retval = snprintf(dlBundle, available, "dlCertBundle=%s", response->dlCertBundle);
                 if (retval < 0 || retval >= available) {
+                    if (bundleFp != NULL) {
+                        fclose(bundleFp);
+                        bundleFp = NULL;
+                    }
                     SWLOG_ERROR("dlCertBundle string too long, truncation occurred\n");
                     return ret;
                 }
@@ -386,9 +439,49 @@ int processJsonResponse(XCONFRES *response, const char *myfwversion, const char 
                 }
 
                 if (retval < 0 || retval >= available) {
+                    if (bundleFp != NULL) {
+                        fclose(bundleFp);
+                        bundleFp = NULL;
+                    }
                     SWLOG_ERROR("dlAppBundle string too long, truncation occurred\n");
                     return ret;
                 }
+            }
+
+            if (bundleFp != NULL) {
+                char tempbuffer[1024];
+                tempbuffer[0] = 0;
+                if (fgets(tempbuffer, sizeof(tempbuffer), bundleFp) != NULL) {
+                    size_t len = strlen(tempbuffer);
+
+                    // Detect truncation: full buffer with no trailing \n is truncated only if not EOF
+                    if (len == sizeof(tempbuffer) - 1 && tempbuffer[len - 1] != '\n' && !feof(bundleFp)) {
+                        SWLOG_ERROR("dlBundle override rejected: line truncated (exceeds %zu bytes)\n", sizeof(tempbuffer) - 1);
+                    } else {
+                        // Trim trailing \r\n
+                        while (len > 0 && (tempbuffer[len - 1] == '\n' || tempbuffer[len - 1] == '\r')) {
+                            tempbuffer[--len] = '\0';
+                        }
+
+                        if (len > 0) {
+                            if (strpbrk(tempbuffer, "\"\\`$") != NULL) {
+                                SWLOG_ERROR("dlBundle override rejected: contains unsafe character(s) [\"\\`$]\n");
+                            } else {
+                                if (response->dlCertBundle[0] == '\0' && response->dlAppBundle[0] == '\0') {
+                                    SWLOG_INFO("Non-prod build: XCONF bundle values empty, using /opt/rdm-versioned-packages.conf\n");
+                                } else {
+                                    SWLOG_INFO("Non-prod build: overriding XCONF bundle values using /opt/rdm-versioned-packages.conf\n");
+                                }
+                                strncpy(dlBundle, tempbuffer, sizeof(dlBundle) - 1);
+                                dlBundle[sizeof(dlBundle) - 1] = '\0';
+                                SWLOG_INFO("Non-prod build: overriding dlBundle with /opt/rdm-versioned-packages.conf: %s\n", dlBundle);
+                            }
+                        } else {
+                            SWLOG_ERROR("dlBundle override rejected: empty after trimming\n");
+                        }
+                    }
+                }
+                fclose(bundleFp);
             }
 
 	    if ((access("/usr/bin/rdm", F_OK) == 0) && (strlen(dlBundle) > 0)) {
@@ -405,6 +498,10 @@ int processJsonResponse(XCONFRES *response, const char *myfwversion, const char 
 	if ((*(response->cloudPDRIVersion)) != 0) {
 	    SWLOG_INFO("Validate PDRI image with device model number\n");
             valid_pdri_img = validateImage(response->cloudPDRIVersion, model);
+            if (valid_pdri_img && (strstr(response->cloudPDRIVersion, "_PDRI_")) == NULL) {
+                SWLOG_INFO("Invalid PDRI image: missing _PDRI_ substring\n");
+                valid_pdri_img = false;
+            }
 	}
         if ((false == valid_img) || (false == valid_pdri_img)) {
             SWLOG_INFO("Image configured is not of model %s.. Skipping the upgrade\nExiting from Image Upgrade process..!\n", model);

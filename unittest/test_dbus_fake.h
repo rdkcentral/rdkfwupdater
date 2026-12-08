@@ -48,6 +48,7 @@ void fake_dbus_reset(void);
  * @return true if g_dbus_connection_emit_signal was called
  */
 bool fake_dbus_was_signal_emitted(void);
+bool fake_dbus_wait_for_signal(unsigned int timeout_ms);
 
 /**
  * @brief Get the last emitted progress percentage
@@ -119,6 +120,8 @@ void fake_fileio_set_progress_file(const char* content);
  * @brief Get number of times fopen was called (for verification)
  */
 int fake_fileio_get_fopen_count(void);
+
+bool fake_fileio_wait_for_open(unsigned int timeout_ms);
 
 /**
  * @brief Get number of times g_usleep was called (for verification)
