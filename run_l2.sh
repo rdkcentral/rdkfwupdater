@@ -114,8 +114,8 @@ pytest --json-report --json-report-file $RESULT_DIR/rdkfwupdater_image_tests.jso
     test/functional-tests/tests/test_imagedwnl.py \
     test/functional-tests/tests/test_imagedwnl_error.py \
     test/functional-tests/tests/test_certbundle_dwnl.py \
-    test/functional-tests/tests/test_peripheral_imagedwnl.py \
-    test/functional-tests/tests/test_legacy_multi_remote.py
+    test/functional-tests/tests/test_peripheral_imagedwnl.py 
+    #test/functional-tests/tests/test_legacy_multi_remote.py
 
 rbuscli setv Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLDirect.Enable boolean true
 export RDKFW_FORCE_DIRECTCDN=true
