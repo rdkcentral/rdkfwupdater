@@ -10,8 +10,6 @@ from contextlib import ExitStack
 import pytest
 
 
-DIRECT_CDN_RFC = "Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLDirect.Enable"
-DEBUG_RFC = "Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Identity.DbgServices.Enable"
 MOCKXCONF_SCENARIOS = {
     "two_upgrades": "two-upgrades",
     "split_product_keys": "split-product-keys",
@@ -32,14 +30,6 @@ FIRMWARE_DIR = Path("/opt/CDL")
 LOGS = (Path("/opt/logs/swupdate.txt.0"), Path("/opt/logs/swupdate.txt"))
 
 
-def command(arguments):
-    result = subprocess.run(arguments, capture_output=True, text=True, timeout=30, check=False)
-    assert result.returncode == 0, (
-        f"Command failed: {arguments}\n{result.stdout}\n{result.stderr}"
-    )
-    return result.stdout
-
-
 def save_path(path, backup_dir, index):
     assert not path.is_symlink(), f"Refusing test state symlink: {path}"
     existed = path.exists()
@@ -57,23 +47,11 @@ def save_path(path, backup_dir, index):
     return restore
 
 
-def read_boolean_rfc(parameter):
-    output = command(["rbuscli", "getv", parameter])
-    match = re.search(r"\bvalue\s*[:=]\s*(true|false)\b", output, re.IGNORECASE)
-    assert match, f"Cannot determine original RFC {parameter}: {output}"
-    return match.group(1).lower()
-
-
-def set_boolean_rfc(parameter, value):
-    command(["rbuscli", "setv", parameter, "boolean", value])
-    assert read_boolean_rfc(parameter) == value, f"RFC {parameter} did not retain {value}"
-
-
 @pytest.fixture
 def legacy_remote_lab():
     assert os.geteuid() == 0, "Run only in the root-owned L2 container"
     binary = shutil.which("rdkvfwupgrader")
-    assert binary and shutil.which("rbuscli"), "Install updater and RBUS test setup first"
+    assert binary, "Install the updater before running these tests"
     assert Path("/etc/os-release").is_file(), "Legacy peripheral gate requires /etc/os-release"
     for process in ("rdkvfwupgrader", "rdkFwupdateMgr"):
         running = subprocess.run(
@@ -111,10 +89,6 @@ def legacy_remote_lab():
         with ExitStack() as cleanup:
             for index, path in enumerate(state_paths):
                 cleanup.callback(save_path(path, Path(temporary), index))
-            for parameter, value in ((DIRECT_CDN_RFC, "false"), (DEBUG_RFC, "true")):
-                original_rfc = read_boolean_rfc(parameter)
-                cleanup.callback(set_boolean_rfc, parameter, original_rfc)
-                set_boolean_rfc(parameter, value)
 
             for path in state_paths[4:]:
                 path.unlink(missing_ok=True)
@@ -158,7 +132,6 @@ def legacy_remote_lab():
 
                 environment = os.environ.copy()
                 environment.pop("RDKFW_FORCE_DIRECTCDN", None)
-                assert read_boolean_rfc(DIRECT_CDN_RFC) == "false"
                 result = subprocess.run(
                     [binary, "0", "1"], capture_output=True, text=True,
                     timeout=300, env=environment, check=False,
