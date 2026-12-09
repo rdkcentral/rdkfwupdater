@@ -641,6 +641,7 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
     char dwlpath_filename[MAX_BUFF_SIZE];
     FILE *fp = NULL;
     int optout = -1;
+    int pathLength;
 
     imageHTTPURL[0] = 0;
     dwlpath_filename[0] = 0;
