@@ -188,6 +188,7 @@ static inline bool appendDownloadedVersion(char *buffer, size_t capacity, size_t
     *length = used;
     return true;
 }
+
 //TLS values and timeouts
 //#define CURL_TLS_TIMEOUT 7200L
 #define TLS "--tlsv1.2"
