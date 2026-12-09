@@ -1458,6 +1458,7 @@ TEST(checkTriggerUpgradeTest, PDRISuffixExactFitAndOverflowBoundaries) {
     global_mockexternal_ptr = previous_external;
     g_DeviceUtilsMock = previous_device;
     global_mockdownloadfileops_ptr = previous_downloads;
+}
 
 
 TEST(MainHelperFunctionTest, fallBackTestNULL){
