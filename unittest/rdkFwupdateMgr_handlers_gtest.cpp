@@ -91,6 +91,7 @@ void CreateFirmwareFile(const char* filepath) {
 // =============================================================================
 
 #define TEST_XCONF_CACHE_FILE       "/tmp/xconf_response_thunder.txt"
+#define TEST_XCONF_SYMLINK_TARGET_FILE "/tmp/xconf_valid_symlink_target.json"
 #define TEST_XCONF_HTTP_CODE_FILE   "/tmp/xconf_httpcode_thunder.txt"
 #define TEST_XCONF_PROGRESS_FILE    "/tmp/xconf_curl_progress_thunder"
 
@@ -241,6 +242,7 @@ protected:
     void CleanupTestFiles() {
 	printf("====================== Cleaned /tmp files =========================== \n");
         remove(TEST_XCONF_CACHE_FILE);
+        remove(TEST_XCONF_SYMLINK_TARGET_FILE);
         remove(TEST_XCONF_HTTP_CODE_FILE);
         remove(TEST_XCONF_PROGRESS_FILE);
         remove("/opt/maintenance_mgr_record.conf");
@@ -492,10 +494,11 @@ TEST_F(RdkFwupdateMgrHandlersTest, XconfCacheExists_CacheDeleted_ReturnsFalse) {
 
 TEST_F(RdkFwupdateMgrHandlersTest, CacheSecurity_RejectsSymlink) {
     CleanupTestFiles();
-    ASSERT_EQ(symlink("/etc/passwd", TEST_XCONF_CACHE_FILE), 0);
+    ASSERT_TRUE(CreateTestFile(TEST_XCONF_SYMLINK_TARGET_FILE, MOCK_XCONF_RESPONSE_UPDATE_AVAILABLE));
+    ASSERT_EQ(chmod(TEST_XCONF_SYMLINK_TARGET_FILE, 0600), 0);
+    ASSERT_EQ(symlink(TEST_XCONF_SYMLINK_TARGET_FILE, TEST_XCONF_CACHE_FILE), 0);
     XCONFRES response = {};
     EXPECT_FALSE(load_xconf_from_cache(&response));
-    unlink(TEST_XCONF_CACHE_FILE);
 }
 
 TEST_F(RdkFwupdateMgrHandlersTest, CacheSecurity_RejectsFifoWithoutWaiting) {
