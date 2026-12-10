@@ -422,6 +422,7 @@ static guint64 add_process_to_tracking(const gchar *process_name,
 		SWLOG_ERROR("[PROCESS_TRACKING] CONFLICT: Client already registered as '%s' (handler=%"G_GUINT64_FORMAT")\n",
 		            existing_same_client->process_name, existing_same_client->handler_id);
 		SWLOG_ERROR("[PROCESS_TRACKING] RESULT: REJECTED - One registration per client\n");
+		return 0;
 	}
 	
 	// Case 3: Conflict - Process name already taken by different client
