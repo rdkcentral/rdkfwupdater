@@ -1701,7 +1701,7 @@ static void process_app_request(GDBusConnection *rdkv_conn_dbus,
 		gchar *firmware_fullpath = g_build_filename(loc_of_firmware, firmware_name, NULL); // full path for the firmware file name i.e /opt/CDL/firmware.bin<
 	        if (!firmware_cache_is_trusted(loc_of_firmware, firmware_name, FALSE)) {
 		   SWLOG_ERROR("[UPDATEFIRMWARE] REJECTED: Firmware file or storage is untrusted: %s\n", firmware_fullpath);
-		   gchar *error_msg = g_strdup_printf("'%s' is missing or untrusted in '%s'", firmware_name, loc_of_firmware);
+		   gchar *error_msg = g_strdup_printf("'%s' is not present or is untrusted in '%s'", firmware_name, loc_of_firmware);
 		   g_dbus_method_invocation_return_value(resp_ctx,
 				   g_variant_new("(sss)",
 			           "RDKFW_UPDATE_FAILED",
