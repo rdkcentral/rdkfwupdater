@@ -17,6 +17,9 @@
  */ 
 
 #include <sys/stat.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
 #include <curl/curl.h>
 #include "rdkv_cdl.h"
 #include "rdkv_cdl_log_wrapper.h"
@@ -145,15 +148,17 @@ int flashImage(const char *server_url, const char *upgrade_file, const char *reb
     char *failureReason = NULL;
     char cpu_arch[8] = {0};
     char headerinfofile[128] = {0};
-    char difw_path[16] = {0};
+    char difw_path[PATH_MAX] = {0};
     char *rflag = "0";
     char *uptype = "pci";
-    char *file = NULL;
+    const char *file = NULL;
+    const char *firmware_name = NULL;
+    char *firmware_directory = NULL;
     int flash_status = -1;
     struct FWDownloadStatus fwdls;
     memset(&fwdls, '\0', sizeof(fwdls));
 
-    if (server_url == NULL || upgrade_file == NULL || reboot_flag == NULL || proto == NULL || maint == NULL) {
+    if (server_url == NULL || upgrade_file == NULL || upgrade_file[0] == '\0' || reboot_flag == NULL || proto == NULL || maint == NULL) {
         SWLOG_ERROR("%s : Parametr is NULL\n", __FUNCTION__);
         return ret;
     }
@@ -163,12 +168,38 @@ int flashImage(const char *server_url, const char *upgrade_file, const char *reb
     }
     file = strrchr(upgrade_file, '/');
     if (file != NULL) {
-        SWLOG_INFO("upgrade file = %s\n", file);
-        SWLOG_INFO("upgrade file = %s\n", file+1);
+        firmware_name = file + 1;
+        if (firmware_name[0] == '\0') {
+            SWLOG_ERROR("%s : Firmware path has no file name\n", __FUNCTION__);
+            return ret;
+        }
+        size_t directory_length = (size_t)(file - upgrade_file);
+        if (directory_length == 0) {
+            firmware_directory = strdup("/");
+        } else {
+            firmware_directory = malloc(directory_length + 1);
+            if (firmware_directory != NULL) {
+                memcpy(firmware_directory, upgrade_file, directory_length);
+                firmware_directory[directory_length] = '\0';
+            }
+        }
+    } else {
+        firmware_name = upgrade_file;
+        if (getDevicePropertyData("DIFW_PATH", difw_path, sizeof(difw_path)) != UTILS_SUCCESS) {
+            SWLOG_ERROR("%s: getDevicePropertyData() for DIFW_PATH fail\n", __FUNCTION__);
+            return ret;
+        }
+        firmware_directory = strdup(difw_path);
     }
+    if (firmware_directory == NULL) {
+        SWLOG_ERROR("%s : Failed to allocate firmware directory\n", __FUNCTION__);
+        return ret;
+    }
+    SWLOG_INFO("upgrade directory = %s\n", firmware_directory);
+    SWLOG_INFO("upgrade file = %s\n", firmware_name);
     snprintf(headerinfofile, sizeof(headerinfofile), "%s.header", upgrade_file);
     SWLOG_INFO("Starting Image Flashing ...\n");
-    SWLOG_INFO("Upgrade Server = %s\nUpgrade File = %s\nReboot Flag = %s\nUpgrade protocol = %s\nPDRI Upgrade = %d\nImage name = %s\nheaderfile=%s\n", server_url, upgrade_file, reboot_flag, proto, upgrade_type, file, headerinfofile);
+    SWLOG_INFO("Upgrade Server = %s\nUpgrade File = %s\nReboot Flag = %s\nUpgrade protocol = %s\nPDRI Upgrade = %d\nImage name = %s\nheaderfile=%s\n", server_url, upgrade_file, reboot_flag, proto, upgrade_type, firmware_name, headerinfofile);
     if (upgrade_type == PDRI_UPGRADE) {
         SWLOG_INFO("Updating PDRI image with  %s\n", upgrade_file);
     }
@@ -182,14 +213,6 @@ int flashImage(const char *server_url, const char *upgrade_file, const char *reb
     } else {
          SWLOG_ERROR("%s: getDevicePropertyData() for cpu arch fail\n", __FUNCTION__);
     }
-    ret = getDevicePropertyData("DIFW_PATH", difw_path, sizeof(difw_path));
-    if (ret == UTILS_SUCCESS) {
-         SWLOG_INFO("difw path = %s\n", difw_path);
-         //snprintf(dwnl_file_name, sizeof(dwnl_file_name), "%s/%s", difw_path, upgrade_file);
-         //SWLOG_INFO("download file name = %s\n", dwnl_file_name);
-    } else {
-         SWLOG_ERROR("%s: getDevicePropertyData() for DIFW_PATH fail\n", __FUNCTION__);
-    }
     if (0 == (filePresentCheck("/lib/rdk/imageFlasher.sh"))) {
         //lib/rdk/imageFlasher.sh $UPGRADE_PROTO $UPGRADE_SERVER $DIFW_PATH $UPGRADE_FILE $REBOOT_IMMEDIATE_FLAG $PDRI_UPGRADE
 	//proto=2 for http
@@ -198,12 +221,13 @@ int flashImage(const char *server_url, const char *upgrade_file, const char *reb
             uptype = "pdri";
 	    SWLOG_INFO("upgrade type = %s\n", uptype);
 	}
-        ret = v_secure_system("/lib/rdk/imageFlasher.sh '%s' '%s' '%s' '%s' '%s' '%s'", proto, server_url, difw_path, file+1, rflag, uptype);
+        ret = v_secure_system("/lib/rdk/imageFlasher.sh '%s' '%s' '%s' '%s' '%s' '%s'", proto, server_url, firmware_directory, firmware_name, rflag, uptype);
         flash_status = ret;
 	SWLOG_INFO("flash_status = %d and ret = %d\n",flash_status, ret);
     } else {
          SWLOG_ERROR("imageFlasher.sh required for flash image. This is device specific implementation\n");
     }
+    free(firmware_directory);
     if (flash_status == 0 && (upgrade_type != PDRI_UPGRADE)) {
         SWLOG_INFO("doCDL success.\n");
         flashT2CountNotify("SYST_INFO_CDLSuccess", 1);
@@ -254,7 +278,7 @@ int flashImage(const char *server_url, const char *upgrade_file, const char *reb
              SWLOG_INFO("flashImage: Flashing completed. Deleting File:%s\n", upgrade_file);
              unlink(upgrade_file);
 	 }
-	 postFlash(maint, file+1, upgrade_type, reboot_flag,trigger_type);
+	 postFlash(maint, firmware_name, upgrade_type, reboot_flag,trigger_type);
          updateUpgradeFlag(2);// Remove file TODO: Logic need to change
     }
     if (true == mediaclient && (0 == filePresentCheck(upgrade_file))) {

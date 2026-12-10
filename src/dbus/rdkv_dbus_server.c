@@ -272,26 +272,26 @@ static void process_app_request(GDBusConnection *rdkv_conn_dbus,
 
 static gchar* get_difw_path(void)
 {
-    GKeyFile *keyfile = g_key_file_new();
     gchar *path = NULL;
+	gchar *contents = NULL;
 
-    if (g_key_file_load_from_file(keyfile,
-                                  "/etc/device.properties",
-                                  G_KEY_FILE_NONE,
-                                  NULL)) {
-        path = g_key_file_get_string(keyfile, "Device", "DIFW_PATH", NULL);
+	if (g_file_get_contents("/etc/device.properties", &contents, NULL, NULL)) {
+		gchar **lines = g_strsplit(contents, "\n", -1);
+		for (gchar **line = lines; *line != NULL; ++line) {
+			gchar *entry = g_strstrip(*line);
+			if (g_str_has_prefix(entry, "DIFW_PATH=")) {
+				gchar *value = g_strstrip(entry + strlen("DIFW_PATH="));
+				if (*value != '\0') {
+					path = g_strdup(value);
+				}
+				break;
+			}
+		}
+		g_strfreev(lines);
+		g_free(contents);
     }
 
-    g_key_file_unref(keyfile);
-
-    if (!path || !*path) {
-        // fallback if not set
-        g_free(path);
-	path =NULL;
-        return g_strdup("/opt/CDL");
-    }
-
-    return path;   // caller must free
+	return path ? path : g_strdup("/opt/CDL");
 }
 
 
@@ -1577,7 +1577,7 @@ static void process_app_request(GDBusConnection *rdkv_conn_dbus,
 		
 		SWLOG_INFO("[UPDATEFIRMWARE] Starting validation...\n");
 	
-	        if (!handler_id_str || !strlen(handler_id_str) || !firmware_name   || !strlen(firmware_name)   || !loc_of_firmware    || !strlen(loc_of_firmware)|| !type_of_firmware || !strlen(type_of_firmware) || !rebootImmediately || !strlen(rebootImmediately)) {
+	        if (!handler_id_str || !strlen(handler_id_str) || !firmware_name   || !strlen(firmware_name)   || !type_of_firmware || !strlen(type_of_firmware) || !rebootImmediately || !strlen(rebootImmediately)) {
 			SWLOG_ERROR("[UPLOADFIRMWARE] Invalid input. One or more fields are empty or NULL\n");
 			g_dbus_method_invocation_return_value(resp_ctx,
                                 g_variant_new("(sss)",
