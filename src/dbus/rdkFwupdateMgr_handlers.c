@@ -51,6 +51,7 @@
 #include "flash.h"  // For flashImage() function from librdksw_flash.so
 #include <string.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -318,9 +319,9 @@ gboolean load_xconf_from_cache(XCONFRES *pResponse) {
     }
     if (fstat(descriptor, &file_info) != 0 || !S_ISREG(file_info.st_mode) ||
         file_info.st_uid != geteuid() || (file_info.st_mode & (S_IWGRP | S_IWOTH)) ||
-        file_info.st_size <= 0 || file_info.st_size > 1024 * 1024) {
+        file_info.st_size < 0 || (uintmax_t)file_info.st_size >= (uintmax_t)G_MAXSIZE) {
         close(descriptor);
-        SWLOG_ERROR("[CACHE] Rejected untrusted or oversized cache\n");
+        SWLOG_ERROR("[CACHE] Rejected untrusted cache file metadata\n");
         CACHE_UNLOCK_AND_RETURN(FALSE);
     }
     cache_content = g_try_malloc((gsize)file_info.st_size + 1);
