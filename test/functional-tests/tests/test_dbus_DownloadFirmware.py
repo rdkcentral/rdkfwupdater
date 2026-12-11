@@ -625,15 +625,9 @@ def test_empty_url_uses_cache():
     initial_rdkfw_setup()
     write_device_prop()
     cleanup_daemon_files()
-    
-    # Setup same as binary test
-    remove_file("/tmp/pdri_image_file")
-    remove_file("/tmp/.xconfssrdownloadurl")
-    pdri_file = Path("/tmp/pdri_image_file")
-    pdri_file.touch(exist_ok=True)
-    write_on_file("/tmp/pdri_image_file", "ABCD_PDRI_img")
-   
-    remove_file("/opt/CDL/ABCD_PDRI_img.bin")  #just to make sure previous test's traces aren't found
+    firmware_name = "ABCD_firmware_test.bin"
+    firmware_path = Path("/opt/CDL") / firmware_name
+    remove_file(str(firmware_path))
     try:
         api = iface()
         result = api.RegisterProcess("TestApp", "1.0")
@@ -642,9 +636,9 @@ def test_empty_url_uses_cache():
         
         # Create XConf cache with a valid mock-server URL.
         xconf_data = {
-            "firmwareFilename": "ABCD_PDRI_img.bin",
-            "firmwareVersion": "ABCD_PDRI_img",
-            "firmwareLocation": "https://mockxconf:50052/firmwareupdate/getfirmwaredata/ABCD_PDRI_img.bin",
+            "firmwareFilename": firmware_name,
+            "firmwareVersion": "ABCD_firmware_test",
+            "firmwareLocation": "https://mockxconf:50052/getfirmwarefile",
             "proto": "https",
             "rebootImmediately": False,
             "firmwareDownloadProtocol": "https"
@@ -657,7 +651,7 @@ def test_empty_url_uses_cache():
         
         result = api.DownloadFirmware(
             str(handler_id),
-            "ABCD_PDRI_img.bin",
+            firmware_name,
             "",  # Empty URL uses the XConf cache
             "PCI"
         )
@@ -667,9 +661,100 @@ def test_empty_url_uses_cache():
             f"Empty URL request should be accepted, got {result_code}"
         assert wait_for_log_line(SWUPDATE_LOG_FILE_0, "Using firmware download URL from XConf"), \
             "Worker should resolve the empty URL from XConf cache"
+        assert wait_for_file(str(firmware_path), timeout=30), \
+            "Firmware artifact should be downloaded using the URL from the file cache"
+        assert firmware_path.stat().st_size > 0
         
     finally:
-        remove_file("/opt/CDL/ABCD_PDRI_img.bin")
+        remove_file(str(firmware_path))
+        cleanup_daemon_files()
+        stop_daemon(proc)
+
+
+def test_empty_url_uses_cache_larger_than_one_mib():
+    proc = start_daemon()
+    initial_rdkfw_setup()
+    write_device_prop()
+    cleanup_daemon_files()
+    firmware_name = "ABCD_firmware_test.bin"
+    firmware_path = Path("/opt/CDL") / firmware_name
+    remove_file(str(firmware_path))
+
+    try:
+        api = iface()
+        registered = api.RegisterProcess("LargeXconfCacheTest", "1.0")
+        handler_id = int(registered[0]) if isinstance(registered, tuple) else int(registered)
+        assert handler_id > 0, "Registration failed"
+
+        xconf_data = {
+            "firmwareFilename": firmware_name,
+            "firmwareVersion": "ABCD_firmware_test",
+            "firmwareLocation": "https://mockxconf:50052/getfirmwarefile",
+            "firmwareDownloadProtocol": "https",
+            "rebootImmediately": False,
+            "padding": "x" * (1024 * 1024),
+        }
+        os.makedirs(os.path.dirname(XCONF_CACHE_FILE), exist_ok=True)
+        with open(XCONF_CACHE_FILE, "w") as cache_file:
+            json.dump(xconf_data, cache_file)
+        assert os.path.getsize(XCONF_CACHE_FILE) > 1024 * 1024
+
+        result = api.DownloadFirmware(str(handler_id), firmware_name, "", "PCI")
+        result_code = str(result[0] if isinstance(result, tuple) else result)
+        assert result_code == "RDKFW_DWNL_SUCCESS", result
+        assert wait_for_log_line(SWUPDATE_LOG_FILE_0, "SUCCESS: Loaded from file cache"), \
+            "Worker should load the oversized valid XConf response from file cache"
+        assert wait_for_file(str(firmware_path), timeout=30), \
+            "Firmware artifact should download after loading the oversized cache"
+        assert firmware_path.stat().st_size > 0
+    finally:
+        remove_file(str(firmware_path))
+        cleanup_daemon_files()
+        stop_daemon(proc)
+
+
+def test_empty_url_rejects_symlinked_xconf_cache():
+    proc = start_daemon()
+    initial_rdkfw_setup()
+    write_device_prop()
+    cleanup_daemon_files()
+    firmware_name = "ABCD_firmware_test.bin"
+    firmware_path = Path("/opt/CDL") / firmware_name
+    cache_target = "/tmp/xconf_valid_symlink_target.json"
+    remove_file(str(firmware_path))
+    remove_file(cache_target)
+
+    try:
+        xconf_data = {
+            "firmwareFilename": firmware_name,
+            "firmwareVersion": "ABCD_firmware_test",
+            "firmwareLocation": "https://mockxconf:50052/getfirmwarefile",
+            "firmwareDownloadProtocol": "https",
+            "rebootImmediately": False,
+        }
+        with open(cache_target, "w") as cache_file:
+            json.dump(xconf_data, cache_file)
+        os.chmod(cache_target, 0o600)
+        if os.path.lexists(XCONF_CACHE_FILE):
+            os.unlink(XCONF_CACHE_FILE)
+        os.symlink(cache_target, XCONF_CACHE_FILE)
+
+        api = iface()
+        registered = api.RegisterProcess("SymlinkXconfCacheTest", "1.0")
+        handler_id = int(registered[0]) if isinstance(registered, tuple) else int(registered)
+        assert handler_id > 0, "Registration failed"
+
+        result = api.DownloadFirmware(str(handler_id), firmware_name, "", "PCI")
+        result_code = str(result[0] if isinstance(result, tuple) else result)
+        assert result_code == "RDKFW_DWNL_SUCCESS", result
+        assert wait_for_log_line(SWUPDATE_LOG_FILE_0, "Failed to load XConf file cache"), \
+            "Worker should reject the symlinked XConf cache"
+        assert not firmware_path.exists(), \
+            "Firmware download must not start when the XConf cache is a symlink"
+    finally:
+        remove_file(str(firmware_path))
+        remove_file(XCONF_CACHE_FILE)
+        remove_file(cache_target)
         cleanup_daemon_files()
         stop_daemon(proc)
 
