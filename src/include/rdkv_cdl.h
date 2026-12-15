@@ -191,6 +191,15 @@ static inline bool appendDownloadedVersion(char *buffer, size_t capacity, size_t
 #define FLASH_HEADER_PATH_CAPACITY 128
 #define FIRMWARE_CLEANUP_PATH_MAX (FLASH_HEADER_PATH_CAPACITY - sizeof(".header"))
 
+/*
+ * Validate a firmware path before failure cleanup unlinks it or its .header file.
+ *
+ * @param path Candidate firmware path to validate.
+ * @param directory Configured firmware directory the path must be directly under.
+ * @return true when path is a safe direct-child basename and leaves room for
+ *         the .header suffix; false for NULL, malformed, outside, nested, or
+ *         overlong paths.
+ */
 static inline bool isFirmwareCleanupPathValid(const char *path, const char *directory)
 {
     size_t directoryLength;
