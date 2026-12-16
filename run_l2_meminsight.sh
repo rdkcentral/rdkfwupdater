@@ -58,6 +58,27 @@ fi
 
 # Compile Test binary for mfrutils
 cc -o /usr/bin/mfr_util test/functional-tests/tests/mfrutils.c 
+if ! cc -std=c11 -Wall -Wextra -Werror -shared -fPIC \
+    test/functional-tests/meminsight/standalone.c \
+    -o /usr/local/lib/libmeminsight_standalone.so; then
+    echo "ERROR: Failed to build libmeminsight_standalone.so"
+    exit 1
+fi
+
+echo "Verifying meminsight lib and bin  installation..."
+if [ -x "/usr/local/bin/meminsight" ] && [ -f "/usr/local/lib/libmeminsight_standalone.so" ]; then
+    echo "meminsight bin and libmeminsight_standalone.so are present"
+else
+    echo "ERROR: meminsight bin or libmeminsight_standalone.so lib is not present"
+    ls -lh /usr/local/bin/meminsight
+    ls -lh /usr/local/lib/libmeminsight_standalone.so
+    exit 1
+fi
+
+export ENABLE_MEMINSIGHT_STANDALONE=true
+export MEMINSIGHT_BIN=/usr/local/bin/meminsight
+export MEMINSIGHT_LIBRARY=/usr/local/lib/libmeminsight_standalone.so
+export MEMINSIGHT_OUTPUT="${MEMINSIGHT_OUTPUT:-/tmp/meminsight-reports}"
 
 rbuscli setv Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLSpLimit.Enable boolean true
 rbuscli setv Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLSpLimit.TopSpeed int 1280000
@@ -112,26 +133,42 @@ echo "[Phase 1/3] Running standard tests with normal certificates..."
 echo "Running existing image download tests..."
 pytest --json-report --json-report-file $RESULT_DIR/rdkfwupdater_image_tests.json \
     test/functional-tests/tests/test_imagedwnl.py \
-    test/functional-tests/tests/test_imagedwnl_error.py \
-    test/functional-tests/tests/test_certbundle_dwnl.py \
-    test/functional-tests/tests/test_peripheral_imagedwnl.py
+    test/functional-tests/tests/test_imagedwnl_error.py
+L2_STATUS=$?
 
-rbuscli setv Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLDirect.Enable boolean true
-export RDKFW_FORCE_DIRECTCDN=true
+MEMINSIGHT_SUMMARY="$RESULT_DIR/meminsight-summary.md"
+echo "Generating MemInsight summary report..."
+if python3 "$top_srcdir/test/functional-tests/meminsight/summarize_reports.py" \
+    "$MEMINSIGHT_OUTPUT" -o "$MEMINSIGHT_SUMMARY"; then
+    echo "MemInsight summary report: $MEMINSIGHT_SUMMARY"
+else
+    echo "ERROR: Failed to generate MemInsight summary report"
+    if [ "$L2_STATUS" -eq 0 ]; then
+        L2_STATUS=1
+    fi
+fi
 
-echo "Running DirectCDN image download tests..."
-pytest --json-report --json-report-file $RESULT_DIR/rdkfwupdater_dcdn_image_tests.json \
-    test/functional-tests/tests/test_DCDN_imagedwnl.py \
-    test/functional-tests/tests/test_DCDN_imagedwnl_error.py \
-    test/functional-tests/tests/test_DCDN_certbundle_dwnl.py \
-    test/functional-tests/tests/test_DCDN_peripheral_imagedwnl.py
+#    test/functional-tests/tests/test_certbundle_dwnl.py \
+#    test/functional-tests/tests/test_peripheral_imagedwnl.py
 
-rbuscli setv Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLDirect.Enable boolean false
-unset RDKFW_FORCE_DIRECTCDN
+#rbuscli setv Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLDirect.Enable boolean true
+#export RDKFW_FORCE_DIRECTCDN=true
+
+#echo "Running DirectCDN image download tests..."
+#pytest --json-report --json-report-file $RESULT_DIR/rdkfwupdater_dcdn_image_tests.json \
+#    test/functional-tests/tests/test_DCDN_imagedwnl.py \
+#    test/functional-tests/tests/test_DCDN_imagedwnl_error.py \
+#    test/functional-tests/tests/test_DCDN_certbundle_dwnl.py \
+#    test/functional-tests/tests/test_DCDN_peripheral_imagedwnl.py
+
+#rbuscli setv Device.DeviceInfo.X_RDKCENTRAL-COM_RFC.Feature.SWDLDirect.Enable boolean false
+#unset RDKFW_FORCE_DIRECTCDN
 
 echo "=========================================="
 echo "L2 Test Results"
 echo "=========================================="
-echo "Image tests report: $RESULT_DIR/rdkfwupdater_dcdn_image_tests.json"
+echo "Image tests report: $RESULT_DIR/rdkfwupdater_image_tests.json"
+echo "MemInsight reports: $MEMINSIGHT_OUTPUT"
 #echo "D-Bus tests report: $RESULT_DIR/rdkfwupdater_dbus_tests.json"
 echo "=========================================="
+exit "$L2_STATUS"

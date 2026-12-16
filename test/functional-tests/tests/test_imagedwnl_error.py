@@ -31,7 +31,8 @@ def test_dwnl_firmware_retry_test():
     write_on_file("/tmp/pdri_image_file ", "ABCD_PDRI_img")
     rename_file(SWUPDATE_CONF_FILE, BKUP_SWUPDATE_CONF_FILE)
     rename_file(UNRESOLVED_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     rename_file(SWUPDATE_CONF_FILE, UNRESOLVED_SWUPDATE_CONF_FILE)
     rename_file(BKUP_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
 
@@ -53,7 +54,8 @@ def test_dwnl_firmware_error_test():
     write_on_file("/tmp/pdri_image_file ", "ABCD_PDRI_img")
     rename_file(SWUPDATE_CONF_FILE, BKUP_SWUPDATE_CONF_FILE)
     rename_file(INVALID_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     rename_file(SWUPDATE_CONF_FILE, INVALID_SWUPDATE_CONF_FILE)
     rename_file(BKUP_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
 
@@ -70,7 +72,8 @@ def test_dwnl_firmware_invalidpci_test():
     write_on_file("/tmp/pdri_image_file ", "ABCD_PDRI_img")
     rename_file(SWUPDATE_CONF_FILE, BKUP_SWUPDATE_CONF_FILE)
     rename_file(INVALIDPCI_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     rename_file(SWUPDATE_CONF_FILE, INVALIDPCI_SWUPDATE_CONF_FILE)
     rename_file(BKUP_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
 
