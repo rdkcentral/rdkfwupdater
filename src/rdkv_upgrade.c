@@ -892,7 +892,7 @@ int codebigdownloadFile(
  * @param: httpCode : send back http value
  * @return int: success/failure
  * */
-#ifndef GTEST_BASIC
+#if !defined(GTEST_BASIC) || defined(GTEST_REAL_DOWNLOAD_FILE)
 int downloadFile(
     const RdkUpgradeContext_t* context,
     int *httpCode,
