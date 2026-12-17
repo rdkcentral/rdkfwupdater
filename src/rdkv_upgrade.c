@@ -710,7 +710,7 @@ int rdkv_upgrade_request(RdkUpgradeContext_t* context, void** curl, int* pHttp_c
  * @param: httpCode : send back http value
  * @return int: success/failure
  * */
-#ifndef GTEST_BASIC
+#if !defined(GTEST_BASIC) || defined(GTEST_REAL_DOWNLOAD_FILE)
 int codebigdownloadFile(
     const RdkUpgradeContext_t* context,
     int *httpCode,
