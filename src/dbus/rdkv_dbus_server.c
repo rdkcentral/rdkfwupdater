@@ -364,18 +364,18 @@ static void init_process_tracking()
 }
 
 /**
-	ProcessInfo *info = (ProcessInfo *)data;
-	if (info != NULL) {
-		g_free(info->process_name);
-		g_free(info->lib_version);
-		g_free(info->sender_id);
-		g_free(info);
-	}
-}
-
- * @param lib_version Client library version string
- * @param sender_id D-Bus unique sender name (e.g., ":1.23")
- * @return handler_id (>0) on success, 0 on conflict/error
+ * @brief Register a process with duplicate and conflict detection.
+ *
+ * Enforces one registration per D-Bus client sender:
+ * 1. Same sender and process name return the existing handler ID.
+ * 2. Same sender with a different process name is rejected.
+ * 3. A process name already owned by another sender is rejected.
+ * 4. A new sender/process pair creates a new registration.
+ *
+ * @param process_name Human-readable process identifier.
+ * @param lib_version Client library version string.
+ * @param sender_id D-Bus unique sender name (e.g., ":1.23").
+ * @return Existing/new handler ID (>0), or 0 on conflict/error.
  */
 static guint64 add_process_to_tracking(const gchar *process_name,
                                       const gchar *lib_version,

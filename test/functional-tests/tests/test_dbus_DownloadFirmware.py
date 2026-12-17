@@ -127,6 +127,23 @@ def wait_for_log_line(log_file, text, timeout=10):
     return False
 
 
+def wait_for_new_log_line(log_file, text, start_offset, timeout=10):
+    end_time = time.time() + timeout
+    needle = text.encode("utf-8")
+    while time.time() < end_time:
+        if os.path.exists(log_file):
+            with open(log_file, "rb") as f:
+                f.seek(start_offset)
+                if needle in f.read():
+                    return True
+        time.sleep(0.5)
+    return False
+
+
+def get_log_size(log_file):
+    return os.path.getsize(log_file) if os.path.exists(log_file) else 0
+
+
 def test_download_with_null_firmware_name():
     """
     SCENARIO: firmwareName is empty string
@@ -744,10 +761,11 @@ def test_empty_url_rejects_symlinked_xconf_cache():
         handler_id = int(registered[0]) if isinstance(registered, tuple) else int(registered)
         assert handler_id > 0, "Registration failed"
 
+        log_offset = get_log_size(SWUPDATE_LOG_FILE_0)
         result = api.DownloadFirmware(str(handler_id), firmware_name, "", "PCI")
         result_code = str(result[0] if isinstance(result, tuple) else result)
         assert result_code == "RDKFW_DWNL_SUCCESS", result
-        assert wait_for_log_line(SWUPDATE_LOG_FILE_0, "Failed to load XConf file cache"), \
+        assert wait_for_new_log_line(SWUPDATE_LOG_FILE_0, "Failed to load XConf file cache", log_offset), \
             "Worker should reject the symlinked XConf cache"
         assert not firmware_path.exists(), \
             "Firmware download must not start when the XConf cache is a symlink"
