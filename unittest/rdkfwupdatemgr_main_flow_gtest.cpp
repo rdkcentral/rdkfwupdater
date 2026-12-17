@@ -1328,6 +1328,13 @@ INSTANTIATE_TEST_SUITE_P(DownloadFailures, PeripheralFirmwareDaemonRollbackTest,
            std::make_pair(CURL_LOW_BANDWIDTH, HTTP_SUCCESS),
            std::make_pair(CURL_SUCCESS, HTTP_PAGE_NOT_FOUND)));
 
+TEST_F(RdkFwupdateMgrMainFlowTest, PeripheralUnsafePathSkippedBeforeValidDownload) {
+    char url[] = "https://mock.example.com";
+    char tokens[] = "../XR11_firmware_1,XR11-20_firmware_1.1.4.1";
+    EXPECT_EQ(peripheral_firmware_dndl(url, tokens), -1);
+    EXPECT_EQ(ReadFileContent(TEST_DOWNLOADED_PERIPHERAL_VERS), "XR11-20_firmware_1.1.4.1.tgz");
+}
+
 TEST_F(RdkFwupdateMgrMainFlowTest, GetOPTOUTValue_NullFile_ReturnsError) {
     EXPECT_EQ(getOPTOUTValue(NULL), -1);
 }
