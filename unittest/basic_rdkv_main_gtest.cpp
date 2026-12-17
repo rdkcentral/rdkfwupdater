@@ -21,6 +21,10 @@
 #include <iostream>
 #include <unistd.h>
 #include <string>
+#include <vector>
+#include <fstream>
+#include <iterator>
+#include <utility>
 #include <sys/stat.h>
 
 #include "rdkv_cdl_log_wrapper.h"
@@ -30,6 +34,9 @@ extern "C" {
 //#include "json_process.h"
 //#include "rdk_fwdl_utils.h"
 int copyFile(const char *src, const char *target);
+char *readXconfCheckNowValueForTest(void);
+
+void sync(void) noexcept {}
 
 unsigned int sleep(unsigned int seconds)
 {
@@ -74,6 +81,12 @@ extern "C" {
 
     int downloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl);
     int checkTriggerUpgrade(XCONFRES *response, const char *model_num, int upgrade_type);
+    int processLegacyXconfResponse(XCONFRES *response, int *json_result);
+    int getPeripheralProduct(char *buffer, size_t buffer_size);
+    int buildDirectCdnArtifactPaths(const char *artifact_url, const char *directory,
+                                    const char *artifact_file, const char *suffix,
+                                    char *url_buffer, size_t url_buffer_size,
+                                    char *path_buffer, size_t path_buffer_size);
     int DirectCDNDownload(XCONFRES *response, char *cur_img_name, DeviceProperty_t *device_info, int server_type, int *pHttp_code);
     void setForceStop(int value);
     T2ERROR t2_event_s(char* marker, char* value);
@@ -102,6 +115,234 @@ extern "C" {
     int rdkv_upgrade_request(RdkUpgradeContext_t* context, void** curl, int* pHttp_code);
     size_t getContentLength(const char *file);
     int chunkDownload(FileDwnl_t *pfile_dwnl, MtlsAuth_t *sec, unsigned int speed_limit, int *httpcode);
+}
+
+TEST(XconfFilenameSecurityTest, RejectsUnsafeNamesBeforeAnyTransfer) {
+    MockDownloadFileOps downloads;
+    global_mockdownloadfileops_ptr = &downloads;
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    const int modes[] = {LEGACY_ALL_UPGRADE, PCI_UPGRADE, PDRI_UPGRADE};
+    for (int mode : modes) {
+        XCONFRES response = {};
+        snprintf(response.cloudFWFile, sizeof(response.cloudFWFile), "%s", "../ABCD_bad.bin");
+        EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", mode), -1);
+        snprintf(response.cloudFWFile, sizeof(response.cloudFWFile), "%s", "ABCD_good.bin");
+        snprintf(response.cloudPDRIVersion, sizeof(response.cloudPDRIVersion), "%s", "../ABCD_PDRI_bad");
+        EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", mode), -1);
+    }
+    global_mockdownloadfileops_ptr = nullptr;
+}
+
+TEST(XconfFilenameSecurityTest, PeripheralDelimiterRequiresRoomForCommaAndNul) {
+    char exactFit[256];
+    memset(exactFit, 'A', sizeof(exactFit));
+    exactFit[254] = '\0';
+    ASSERT_TRUE(appendPeripheralListDelimiter(exactFit, sizeof(exactFit)));
+    EXPECT_EQ(strlen(exactFit), 255u);
+    EXPECT_EQ(exactFit[254], ',');
+    EXPECT_EQ(exactFit[255], '\0');
+
+    char noRoom[256];
+    memset(noRoom, 'B', sizeof(noRoom));
+    noRoom[255] = '\0';
+    const std::string before(noRoom);
+    EXPECT_FALSE(appendPeripheralListDelimiter(noRoom, sizeof(noRoom)));
+    EXPECT_EQ(std::string(noRoom), before);
+}
+
+TEST(XconfFilenameSecurityTest, DirectCdnPeripheralRejectedBeforeUpgradeOrTransfer) {
+    NiceMock<MockExternal> external;
+    NiceMock<DeviceUtilsMock> device;
+    MockDownloadFileOps downloads;
+    auto *previous_external = global_mockexternal_ptr;
+    auto *previous_device = g_DeviceUtilsMock;
+    auto *previous_downloads = global_mockdownloadfileops_ptr;
+    global_mockexternal_ptr = &external;
+    g_DeviceUtilsMock = &device;
+    global_mockdownloadfileops_ptr = &downloads;
+    XCONFRES response = {};
+    snprintf(response.cloudFWFile, sizeof(response.cloudFWFile), "%s", "ABCD_good.bin");
+    snprintf(response.cloudPDRIVersion, sizeof(response.cloudPDRIVersion), "%s", "ABCD_PDRI_good.bin");
+    snprintf(response.peripheralFirmwares, sizeof(response.peripheralFirmwares), "%s", "../ABCD_remote.tgz");
+    snprintf(response.remCtrlUrl, sizeof(response.remCtrlUrl), "%s", "https://mock.example/remote.tgz");
+    EXPECT_CALL(external, isUpgradeInProgress()).WillOnce(Return(false));
+    EXPECT_CALL(external, isDwnlBlock(_)).Times(0);
+    EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).Times(0);
+    EXPECT_CALL(external, updateFWDownloadStatus(_, _)).Times(0);
+    EXPECT_CALL(device, v_secure_system(_, _, _)).Times(0);
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", PERIPHERAL_UPGRADE), -1);
+    global_mockexternal_ptr = previous_external;
+    g_DeviceUtilsMock = previous_device;
+    global_mockdownloadfileops_ptr = previous_downloads;
+}
+
+TEST(XconfFilenameSecurityTest, LegacyPciPathTooLongForDownloaderIsRejectedBeforeTransfer) {
+    MockExternal external;
+    MockDownloadFileOps downloads;
+    auto *previous_external = global_mockexternal_ptr;
+    auto *previous_downloads = global_mockdownloadfileops_ptr;
+    global_mockexternal_ptr = &external;
+    global_mockdownloadfileops_ptr = &downloads;
+    snprintf(device_info.difw_path, sizeof(device_info.difw_path), "%s", "/tmp");
+    snprintf(device_info.maint_status, sizeof(device_info.maint_status), "%s", "false");
+
+    XCONFRES response = {};
+    snprintf(response.cloudFWVersion, sizeof(response.cloudFWVersion), "%s", "ABCD_next");
+    memset(response.cloudFWFile, 'A', sizeof(response.cloudFWFile) - 1);
+    response.cloudFWFile[sizeof(response.cloudFWFile) - 1] = '\0';
+
+    EXPECT_CALL(external, isUpgradeInProgress()).WillOnce(Return(false));
+    EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).WillOnce(Return(true));
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", LEGACY_ALL_UPGRADE), -1);
+
+    global_mockexternal_ptr = previous_external;
+    global_mockdownloadfileops_ptr = previous_downloads;
+}
+
+class XconfResponseSecurityTest : public ::testing::Test {
+protected:
+    NiceMock<DeviceUtilsMock> device;
+    MockDownloadFileOps downloads;
+    DeviceUtilsMock *previous_device;
+    MockDownloadFileOps *previous_downloads;
+    DeviceProperty_t previous_properties;
+    const char *paths[2] = {"/tmp/.xconfssrdownloadurl", "/tmp/.xconfRdmCatalogueVersion"};
+    bool existed[2] = {};
+    bool prepared[2] = {};
+    bool rdm_created = false;
+    std::string original[2];
+
+    static std::string readContents(FILE *file) {
+        std::string contents;
+        char buffer[256];
+        size_t count;
+        while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+            contents.append(buffer, count);
+        }
+        return contents;
+    }
+
+    void SetUp() override {
+        previous_device = g_DeviceUtilsMock;
+        previous_downloads = global_mockdownloadfileops_ptr;
+        previous_properties = device_info;
+        g_DeviceUtilsMock = &device;
+        global_mockdownloadfileops_ptr = &downloads;
+        snprintf(device_info.model, sizeof(device_info.model), "%s", "ABCD");
+        snprintf(device_info.maint_status, sizeof(device_info.maint_status), "%s", "false");
+        for (size_t index = 0; index < 2; ++index) {
+            FILE *file = fopen(paths[index], "rb");
+            if (file != nullptr) {
+                existed[index] = true;
+                original[index] = readContents(file);
+                fclose(file);
+            }
+            prepared[index] = true;
+            file = fopen(paths[index], "wb");
+            ASSERT_NE(file, nullptr);
+            const char sentinel[] = "unchanged-sentinel\n";
+            const size_t written = fwrite(sentinel, 1, sizeof(sentinel) - 1, file);
+            fclose(file);
+            ASSERT_EQ(written, sizeof(sentinel) - 1);
+        }
+        if (access("/usr/bin/rdm", F_OK) != 0) {
+            FILE *rdm = fopen("/usr/bin/rdm", "wx");
+            if (rdm == nullptr) {
+                GTEST_SKIP() << "Cannot create optional /usr/bin/rdm fixture; run as root or provide the fixture";
+            }
+            rdm_created = true;
+            fclose(rdm);
+        }
+        EXPECT_CALL(device, v_secure_system(_, _, _)).Times(0);
+        EXPECT_CALL(device, getDevicePropertyData(_, _, _)).Times(0);
+        EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+        EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    }
+
+    void TearDown() override {
+        for (size_t index = 0; index < 2; ++index) {
+            if (!prepared[index]) {
+                continue;
+            }
+            if (existed[index]) {
+                FILE *file = fopen(paths[index], "wb");
+                if (file != nullptr) {
+                    fwrite(original[index].data(), 1, original[index].size(), file);
+                    fclose(file);
+                }
+            } else {
+                unlink(paths[index]);
+            }
+        }
+        if (rdm_created) {
+            unlink("/usr/bin/rdm");
+        }
+        device_info = previous_properties;
+        g_DeviceUtilsMock = previous_device;
+        global_mockdownloadfileops_ptr = previous_downloads;
+    }
+
+    XCONFRES responseWithUnsafeName(bool unsafe_pdri) {
+        XCONFRES response = {};
+        snprintf(response.cloudFWFile, sizeof(response.cloudFWFile), "%s",
+                 unsafe_pdri ? "ABCD_good.bin" : "../ABCD_bad.bin");
+        snprintf(response.cloudPDRIVersion, sizeof(response.cloudPDRIVersion), "%s",
+                 unsafe_pdri ? "../ABCD_PDRI_bad" : "ABCD_PDRI_good.bin");
+        snprintf(response.cloudFWLocation, sizeof(response.cloudFWLocation), "%s", "https://mock.example/images");
+        snprintf(response.rdmCatalogueVersion, sizeof(response.rdmCatalogueVersion), "%s", "new-catalogue");
+        snprintf(response.dlCertBundle, sizeof(response.dlCertBundle), "%s", "test-cert:1.0");
+        snprintf(response.dlAppBundle, sizeof(response.dlAppBundle), "%s", "test-app:1.0");
+        return response;
+    }
+
+    void expectSentinelsUnchanged() {
+        for (const char *path : paths) {
+            FILE *file = fopen(path, "rb");
+            ASSERT_NE(file, nullptr);
+            const std::string contents = readContents(file);
+            fclose(file);
+            EXPECT_EQ(contents, "unchanged-sentinel\n");
+        }
+    }
+};
+
+TEST_F(XconfResponseSecurityTest, RejectsPciAndPdriBeforeSideEffects) {
+    for (bool unsafe_pdri : {false, true}) {
+        SCOPED_TRACE(unsafe_pdri ? "unsafe PDRI" : "unsafe PCI");
+        XCONFRES response = responseWithUnsafeName(unsafe_pdri);
+        EXPECT_EQ(processJsonResponse(&response, "ABCD_current", "ABCD", "false"), -1);
+        expectSentinelsUnchanged();
+    }
+}
+
+TEST_F(XconfResponseSecurityTest, LegacyCallerReturnsFailureForRejectedResponse) {
+    for (bool unsafe_pdri : {false, true}) {
+        XCONFRES response = responseWithUnsafeName(unsafe_pdri);
+        int json_result = 0;
+        EXPECT_EQ(processLegacyXconfResponse(&response, &json_result), -1);
+        EXPECT_EQ(json_result, -1);
+        expectSentinelsUnchanged();
+    }
+}
+
+TEST(FirmwareFilenameSecurityTest, RejectsTraversalAndUnsafeCharacters) {
+    const char* invalidNames[] = {nullptr, "", ".", "..", "../outside.bin", "/tmp/outside.bin",
+        "nested/image.bin", "nested\\image.bin", "%2e%2e%2foutside.bin", "image?x=1", "image\n.bin"};
+    for (const char* name : invalidNames) {
+        EXPECT_FALSE(isFirmwareFilenameValid(name));
+    }
+}
+
+TEST(FirmwareFilenameSecurityTest, AcceptsNormalNamesAndEnforcesNameLimit) {
+    EXPECT_TRUE(isFirmwareFilenameValid("ABCD_PDRI_VBN_1.2.3-signed.bin"));
+    EXPECT_TRUE(isFirmwareFilenameValid("XR11-20_firmware_5103.3.4.tgz"));
+    EXPECT_TRUE(isFirmwareFilenameValid(std::string(255, 'A').c_str()));
+    EXPECT_FALSE(isFirmwareFilenameValid(std::string(256, 'A').c_str()));
 }
 
 static const char* kBuildTypeFile = "/tmp/device_gtest.prop";
@@ -875,6 +1116,110 @@ TEST(checkTriggerUpgradeTest, ReturnsZeroWhenSuccessful) {
 }
 */
 
+class PeripheralFirmwareCliRollbackTest : public TestWithParam<std::pair<int, int>> {
+protected:
+    NiceMock<MockDownloadFileOps> downloadMock;
+    NiceMock<DeviceUtilsMock> deviceMock;
+    NiceMock<MockExternal> externalMock;
+    DeviceUtilsMock* previousDeviceMock = nullptr;
+    MockDownloadFileOps* previousDownloadMock = nullptr;
+    MockExternal* previousExternalMock = nullptr;
+    bool previousListExists = false;
+    std::string previousList;
+    bool previousMarkerExists = false;
+    std::string previousMarker;
+
+    void SetUp() override {
+        previousDeviceMock = g_DeviceUtilsMock;
+        previousDownloadMock = global_mockdownloadfileops_ptr;
+        previousExternalMock = global_mockexternal_ptr;
+        g_DeviceUtilsMock = &deviceMock;
+        global_mockdownloadfileops_ptr = &downloadMock;
+        global_mockexternal_ptr = &externalMock;
+        ON_CALL(deviceMock, filePresentCheck(_)).WillByDefault(Return(1));
+        previousListExists = access("/tmp/downloaded_peripheral_versions.txt", F_OK) == 0;
+        if (previousListExists) {
+            std::ifstream input("/tmp/downloaded_peripheral_versions.txt");
+            previousList.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        }
+        unlink("/tmp/downloaded_peripheral_versions.txt");
+        previousMarkerExists = access("/tmp/.xconfssrdownloadurl", F_OK) == 0;
+        if (previousMarkerExists) {
+            std::ifstream input("/tmp/.xconfssrdownloadurl");
+            previousMarker.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        }
+    }
+
+    void TearDown() override {
+        if (previousListExists) {
+            EXPECT_TRUE(WriteTextFile("/tmp/downloaded_peripheral_versions.txt", previousList));
+        } else {
+            unlink("/tmp/downloaded_peripheral_versions.txt");
+        }
+        if (previousMarkerExists) {
+            EXPECT_TRUE(WriteTextFile("/tmp/.xconfssrdownloadurl", previousMarker));
+        } else {
+            unlink("/tmp/.xconfssrdownloadurl");
+        }
+        global_mockdownloadfileops_ptr = previousDownloadMock;
+        global_mockexternal_ptr = previousExternalMock;
+        g_DeviceUtilsMock = previousDeviceMock;
+    }
+};
+
+TEST_P(PeripheralFirmwareCliRollbackTest, PersistsOnlySuccessfulDownloads) {
+    char cloudBaseUrl[] = "https://cloud.example.com/firmwares";
+    char peripheralList[] = "QRA_firmware_1,QRB_firmware_2,QRC_firmware_3";
+    ASSERT_TRUE(WriteTextFile("/tmp/downloaded_peripheral_versions.txt", "previous_firmware.tgz"));
+    const std::pair<int, int> failure = GetParam();
+    const int failedAttempts = failure.first == CURL_LOW_BANDWIDTH ? 1 + RETRY_COUNT : 1;
+    InSequence sequence;
+
+    EXPECT_CALL(downloadMock, downloadFile(HTTP_SSR_DIRECT,
+        StrEq("https://cloud.example.com/firmwares/QRA_firmware_1.tgz"), _, _, _))
+        .WillOnce(DoAll(SetArgPointee<4>(HTTP_SUCCESS), Return(CURL_SUCCESS)));
+    EXPECT_CALL(downloadMock, downloadFile(HTTP_SSR_DIRECT,
+        StrEq("https://cloud.example.com/firmwares/QRB_firmware_2.tgz"), _, _, _))
+        .Times(failedAttempts)
+        .WillRepeatedly(DoAll(SetArgPointee<4>(failure.second), Return(failure.first)));
+    EXPECT_CALL(downloadMock, downloadFile(HTTP_SSR_DIRECT,
+        StrEq("https://cloud.example.com/firmwares/QRC_firmware_3.tgz"), _, _, _))
+        .WillOnce(DoAll(SetArgPointee<4>(HTTP_SUCCESS), Return(CURL_SUCCESS)));
+    EXPECT_CALL(downloadMock, codebigdownloadFile(_, _, _, _, _)).Times(0);
+
+    EXPECT_EQ(peripheral_firmware_dndl(cloudBaseUrl, peripheralList), -1);
+    std::ifstream input("/tmp/downloaded_peripheral_versions.txt");
+    ASSERT_TRUE(input.is_open());
+    const std::string recordedList((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+    EXPECT_EQ(recordedList, "previous_firmware.tgz,QRA_firmware_1.tgz,QRC_firmware_3.tgz");
+}
+
+INSTANTIATE_TEST_SUITE_P(DownloadFailures, PeripheralFirmwareCliRollbackTest,
+    Values(std::make_pair(static_cast<int>(RDKV_UPGRADE_ERROR_STATE_RED), HTTP_SUCCESS),
+           std::make_pair(CURL_LOW_BANDWIDTH, HTTP_SUCCESS),
+           std::make_pair(CURL_SUCCESS, HTTP_PAGE_NOT_FOUND)));
+
+TEST(PeripheralPathSecurityTest, RejectsUnsafeTokensBeforeDownloads) {
+    NiceMock<MockDownloadFileOps> downloadMock;
+    NiceMock<DeviceUtilsMock> deviceMock;
+    auto *previousDownload = global_mockdownloadfileops_ptr;
+    auto *previousDevice = g_DeviceUtilsMock;
+    global_mockdownloadfileops_ptr = &downloadMock;
+    g_DeviceUtilsMock = &deviceMock;
+    EXPECT_CALL(downloadMock, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(downloadMock, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    char url[] = "https://mock.example.com";
+    const char *tokens[] = {"../XR11_firmware_1", "/tmp/XR11_firmware_1",
+        "nested/XR11_firmware_1", "nested\\XR11_firmware_1", "%2e%2e_XR11_firmware_1"};
+    for (const char *token : tokens) {
+        std::string input(token);
+        EXPECT_EQ(peripheral_firmware_dndl(url, &input[0]), -1);
+    }
+    global_mockdownloadfileops_ptr = previousDownload;
+    g_DeviceUtilsMock = previousDevice;
+}
+
 TEST(PeripheralFirmwareDndlTest, HandlesValidInput) {
 
     MockDownloadFileOps mockdownloadfileops;
@@ -955,7 +1300,7 @@ TEST(checkTriggerUpgradeTest, ReturnsZeroWhenSuccessful) {
     EXPECT_CALL(mockdownloadfileops, downloadFile(_,_,_,_,_)).WillRepeatedly(Return(0));
 
     // Create a response object
-    XCONFRES response;
+    XCONFRES response = {};
 
     // Call the function to test
     int result = checkTriggerUpgrade(&response, "testModel", LEGACY_ALL_UPGRADE);
@@ -984,7 +1329,7 @@ TEST(checkTriggerUpgradeTest, ReturnsZeroWhenSuccessful404) {
     EXPECT_CALL(mockdownloadfileops, downloadFile(_,_,_,_,_)).WillRepeatedly(Return(HTTP_PAGE_NOT_FOUND));
 
     // Create a response object
-    XCONFRES response;
+    XCONFRES response = {};
 
     // Call the function to test
     int result = checkTriggerUpgrade(&response, "testModel", LEGACY_ALL_UPGRADE);
@@ -1043,6 +1388,79 @@ TEST(checkTriggerUpgradeTest, TestPdriUpgradeSuccess) {
     global_mockexternal_ptr = NULL;
     global_mockdownloadfileops_ptr = NULL;
 }
+
+TEST(checkTriggerUpgradeTest, PDRISuffixExactFitAndOverflowBoundaries) {
+    MockExternal external;
+    DeviceUtilsMock device;
+    MockDownloadFileOps downloads;
+    auto *previous_external = global_mockexternal_ptr;
+    auto *previous_device = g_DeviceUtilsMock;
+    auto *previous_downloads = global_mockdownloadfileops_ptr;
+    DeviceProperty_t previous_device_info = device_info;
+    global_mockexternal_ptr = &external;
+    g_DeviceUtilsMock = &device;
+    global_mockdownloadfileops_ptr = &downloads;
+    snprintf(device_info.difw_path, sizeof(device_info.difw_path), "%s", "/tmp");
+    snprintf(device_info.maint_status, sizeof(device_info.maint_status), "%s", "false");
+
+    EXPECT_CALL(external, isUpgradeInProgress()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, checkForValidPCIUpgrade(_, _, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isPDRIEnable()).WillRepeatedly(Return(true));
+    EXPECT_CALL(external, checkPDRIUpgrade(_)).WillOnce(Return(true));
+
+    EXPECT_CALL(device, filePresentCheck(_)).WillRepeatedly(Return(-1));
+    EXPECT_CALL(device, getDevicePropertyData(_, _, _)).WillRepeatedly(Return(-1));
+    EXPECT_CALL(external, isDwnlBlock(_)).WillRepeatedly(Return(0));
+    EXPECT_CALL(external, isMediaClientDevice()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isDelayFWDownloadActive(_, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, isMmgbleNotifyEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(external, updateFWDownloadStatus(_, _)).WillRepeatedly(Return(0));
+    EXPECT_CALL(external, logMilestone(_)).Times(AnyNumber());
+    EXPECT_CALL(external, eventManager(_, _)).Times(AnyNumber());
+
+    const std::string prefix = "testModel_PDRI_";
+    ASSERT_LT(prefix.size(), 59u);
+    std::string exactFit = prefix + std::string(59 - prefix.size(), 'A');
+    XCONFRES accepted = {};
+    snprintf(accepted.cloudFWVersion, sizeof(accepted.cloudFWVersion), "%s", "unrelated-version");
+    snprintf(accepted.cloudFWFile, sizeof(accepted.cloudFWFile), "%s", "unrelated.bin");
+    snprintf(accepted.cloudFWLocation, sizeof(accepted.cloudFWLocation), "%s", "https://mock.example/images");
+    snprintf(accepted.cloudPDRIVersion, sizeof(accepted.cloudPDRIVersion), "%s", exactFit.c_str());
+    snprintf(accepted.cloudImmediateRebootFlag, sizeof(accepted.cloudImmediateRebootFlag), "%s", "false");
+    snprintf(accepted.cloudDelayDownload, sizeof(accepted.cloudDelayDownload), "%s", "0");
+    std::string requestedPath;
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _))
+        .WillOnce(Invoke([&requestedPath](int, const char *, const void *destination, char *, int *http) {
+            requestedPath = static_cast<const char *>(destination);
+            *http = HTTP_SUCCESS;
+            return CURL_SUCCESS;
+        }));
+    EXPECT_CALL(downloads, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&accepted, "testModel", LEGACY_ALL_UPGRADE), 0);
+    EXPECT_EQ(accepted.cloudPDRIVersion, exactFit + ".bin");
+    EXPECT_EQ(requestedPath, "/tmp/" + exactFit + ".bin");
+
+    EXPECT_CALL(downloads, downloadFile(_, _, _, _, _)).Times(0);
+    for (size_t nameLength = 60; nameLength <= 63; ++nameLength) {
+        SCOPED_TRACE(nameLength);
+        const std::string original = prefix + std::string(nameLength - prefix.size(), 'B');
+        XCONFRES rejected = {};
+        snprintf(rejected.cloudFWVersion, sizeof(rejected.cloudFWVersion), "%s", "unrelated-version");
+        snprintf(rejected.cloudFWFile, sizeof(rejected.cloudFWFile), "%s", "unrelated.bin");
+        snprintf(rejected.cloudFWLocation, sizeof(rejected.cloudFWLocation), "%s", "https://mock.example/images");
+        snprintf(rejected.cloudPDRIVersion, sizeof(rejected.cloudPDRIVersion), "%s", original.c_str());
+        snprintf(rejected.cloudImmediateRebootFlag, sizeof(rejected.cloudImmediateRebootFlag), "%s", "false");
+        snprintf(rejected.cloudDelayDownload, sizeof(rejected.cloudDelayDownload), "%s", "0");
+        EXPECT_EQ(checkTriggerUpgrade(&rejected, "testModel", LEGACY_ALL_UPGRADE), -1);
+        EXPECT_STREQ(rejected.cloudPDRIVersion, original.c_str());
+    }
+
+    global_mockexternal_ptr = previous_external;
+    g_DeviceUtilsMock = previous_device;
+    global_mockdownloadfileops_ptr = previous_downloads;
+    device_info = previous_device_info;
+}
+
 
 TEST(MainHelperFunctionTest, fallBackTestNULL){
      int http_code = 0;
@@ -1242,6 +1660,120 @@ TEST(MainHelperFunctionTest, initializePreservesLegacyModelWhenMFRFails){
     global_mockexternal_ptr = NULL;
 }
 
+class XconfRequestBuilderTest : public ::testing::Test {
+protected:
+    NiceMock<DeviceUtilsMock> deviceMock;
+    NiceMock<MockExternal> externalMock;
+    DeviceUtilsMock* previousDeviceMock = nullptr;
+    MockExternal* previousExternalMock = nullptr;
+
+    void SetUp() override {
+        previousDeviceMock = g_DeviceUtilsMock;
+        previousExternalMock = global_mockexternal_ptr;
+        g_DeviceUtilsMock = &deviceMock;
+        global_mockexternal_ptr = &externalMock;
+        ON_CALL(deviceMock, getDevicePropertyData(_, _, _))
+            .WillByDefault(Invoke([](const char*, char* output, int capacity) {
+                if (capacity > 0) output[0] = '\0';
+                return -1;
+            }));
+        ON_CALL(deviceMock, read_RFCProperty(_, _, _, _))
+            .WillByDefault(Invoke([](char*, const char*, char* output, size_t capacity) {
+                if (capacity > 0) output[0] = '\0';
+                return -1;
+            }));
+        ON_CALL(deviceMock, GetModelNameUsingMFR(_, _))
+            .WillByDefault(Invoke([](char* output, size_t capacity) {
+                return static_cast<size_t>(snprintf(output, capacity, "%s", "TEST_MODEL"));
+            }));
+    }
+
+    void TearDown() override {
+        g_DeviceUtilsMock = previousDeviceMock;
+        global_mockexternal_ptr = previousExternalMock;
+    }
+};
+
+TEST_F(XconfRequestBuilderTest, RejectsInvalidOutputArguments) {
+    char untouched = 'X';
+    EXPECT_EQ(createJsonString(nullptr, 1000), XCONF_REQUEST_BUILD_FAILED);
+    EXPECT_EQ(createJsonString(&untouched, 0), XCONF_REQUEST_BUILD_FAILED);
+    EXPECT_EQ(untouched, 'X');
+}
+
+TEST_F(XconfRequestBuilderTest, ExactFitAndShortBuffersPreserveGuards) {
+    char baseline[4096] = {};
+    const size_t payloadLength = createJsonString(baseline, sizeof(baseline));
+    ASSERT_NE(payloadLength, XCONF_REQUEST_BUILD_FAILED);
+    ASSERT_GT(payloadLength, 1u);
+    ASSERT_EQ(payloadLength, strlen(baseline));
+    ASSERT_NE(strstr(baseline, "model=TEST_MODEL"), nullptr);
+    ASSERT_NE(strstr(baseline, "dlCertBundle="), nullptr);
+    ASSERT_NE(strstr(baseline, "dlAppBundle="), nullptr);
+    EXPECT_EQ(strstr(baseline, "&&"), nullptr);
+
+    const size_t capacities[] = {1, payloadLength - 1, payloadLength, payloadLength + 1};
+    for (size_t capacity : capacities) {
+        SCOPED_TRACE(capacity);
+        std::vector<char> guarded(capacity + 2, '#');
+        const size_t result = createJsonString(guarded.data() + 1, capacity);
+        EXPECT_EQ(guarded.front(), '#');
+        EXPECT_EQ(guarded.back(), '#');
+        if (capacity == payloadLength + 1) {
+            EXPECT_EQ(result, payloadLength);
+            EXPECT_STREQ(guarded.data() + 1, baseline);
+        } else {
+            EXPECT_EQ(result, XCONF_REQUEST_BUILD_FAILED);
+            EXPECT_EQ(guarded[1], '\0');
+        }
+    }
+
+    const char* delimiter = strchr(baseline, '&');
+    ASSERT_NE(delimiter, nullptr);
+    const size_t prefixLength = static_cast<size_t>(delimiter - baseline);
+    std::vector<char> guarded(prefixLength + 3, '#');
+    EXPECT_EQ(createJsonString(guarded.data() + 1, prefixLength + 1), XCONF_REQUEST_BUILD_FAILED);
+    EXPECT_EQ(guarded[1], '\0');
+    EXPECT_EQ(guarded.front(), '#');
+    EXPECT_EQ(guarded.back(), '#');
+}
+
+TEST_F(XconfRequestBuilderTest, AggregateOverflowClearsOutputAndPreservesGuards) {
+    const auto longValue = [](char* output, size_t capacity) {
+        const size_t length = capacity - 1;
+        memset(output, 'A', length);
+        output[length] = '\0';
+        return static_cast<int>(length);
+    };
+    EXPECT_CALL(externalMock, GetFirmwareVersion(_, _)).WillOnce(Invoke(longValue));
+    EXPECT_CALL(externalMock, GetMFRName(_, _)).WillOnce(Invoke(longValue));
+    EXPECT_CALL(externalMock, GetCapabilities(_, _)).Times(0);
+    EXPECT_CALL(deviceMock, GetModelNameUsingMFR(_, _))
+        .WillOnce(Invoke([longValue](char* output, size_t capacity) {
+            return static_cast<size_t>(longValue(output, capacity));
+        }));
+
+    char guarded[1002];
+    memset(guarded, '#', sizeof(guarded));
+    EXPECT_EQ(createJsonString(guarded + 1, 1000), XCONF_REQUEST_BUILD_FAILED);
+    EXPECT_EQ(guarded[0], '#');
+    EXPECT_EQ(guarded[1001], '#');
+    EXPECT_EQ(guarded[1], '\0');
+}
+
+TEST_F(XconfRequestBuilderTest, RecoveryFieldIsIncludedInCapacityChecks) {
+    char baseline[4096] = {};
+    const size_t baseLength = createJsonString(baseline, sizeof(baseline));
+    ASSERT_NE(baseLength, XCONF_REQUEST_BUILD_FAILED);
+    ON_CALL(deviceMock, isInStateRed()).WillByDefault(Return(true));
+    const std::string expected = std::string(baseline) + "&recovery=true";
+    std::vector<char> output(expected.size() + 1);
+    EXPECT_EQ(createJsonString(output.data(), output.size()), expected.size());
+    EXPECT_STREQ(output.data(), expected.c_str());
+    EXPECT_EQ(createJsonString(output.data(), expected.size()), XCONF_REQUEST_BUILD_FAILED);
+    EXPECT_EQ(output[0], '\0');
+}
+
 TEST(MainHelperFunctionTest, createJsonStringPrefersMFRModel){
     DeviceUtilsMock deviceMock;
     g_DeviceUtilsMock = &deviceMock;
@@ -1364,6 +1896,114 @@ TEST(MainHelperFunctionTest, HandlesNullFilename) {
 TEST(MainHelperFunctionTest,flashImageTestNull){
     EXPECT_EQ(flashImage(NULL, NULL, "false", "2", 0, "false",1), -1);
 }
+
+struct XconfStateCase {
+    const char *name;
+    std::string contents;
+    bool missing;
+    bool canary;
+};
+
+class XconfStateValidationTest : public ::testing::TestWithParam<XconfStateCase> {
+protected:
+    NiceMock<MockExternal> external;
+    NiceMock<DeviceUtilsMock> device;
+    MockExternal *previous_external;
+    DeviceUtilsMock *previous_device;
+
+    void SetUp() override {
+        previous_external = global_mockexternal_ptr;
+        previous_device = g_DeviceUtilsMock;
+        global_mockexternal_ptr = &external;
+        g_DeviceUtilsMock = &device;
+        unlink("/tmp/xconfchecknow_val");
+        if (!GetParam().missing) {
+            FILE *state = fopen("/tmp/xconfchecknow_val", "wb");
+            ASSERT_NE(state, nullptr);
+            const size_t written = fwrite(GetParam().contents.data(), 1, GetParam().contents.size(), state);
+            fclose(state);
+            ASSERT_EQ(written, GetParam().contents.size());
+        }
+        ON_CALL(device, getDevicePropertyData(_, _, _))
+            .WillByDefault(Invoke([](const char *key, char *value, int capacity) {
+                const char *result = strcmp(key, "DEVICE_NAME") == 0 ? "DEV_CONTAINER" : "mediaclient";
+                snprintf(value, capacity, "%s", result);
+                return 0;
+            }));
+        ON_CALL(device, filePresentCheck(_)).WillByDefault(Return(-1));
+        ON_CALL(device, filePresentCheck(StrEq("/lib/rdk/imageFlasher.sh"))).WillByDefault(Return(0));
+        ON_CALL(external, isMediaClientDevice()).WillByDefault(Return(true));
+        ON_CALL(device, v_secure_system(_, _, _)).WillByDefault(Return(0));
+    }
+
+    void TearDown() override {
+        unlink("/tmp/xconfchecknow_val");
+        unlink("/tmp/fw_preparing_to_reboot");
+        unlink("/tmp/rdkvfw_sec_stage");
+        global_mockexternal_ptr = previous_external;
+        g_DeviceUtilsMock = previous_device;
+    }
+};
+
+TEST_P(XconfStateValidationTest, ReaderReturnsOnlyExactAllowedValues) {
+    char *value = readXconfCheckNowValueForTest();
+    ASSERT_NE(value, nullptr);
+    const std::string &contents = GetParam().contents;
+    const char *expected = GetParam().canary ? "CANARY" :
+                ((contents == "TRUE" || contents == "TRUE\n" || contents == "TRUE\r\n" ||
+                    contents == "true" || contents == "TrUe" || contents == "TrUe\r\n") ? "TRUE" : "");
+    EXPECT_STREQ(value, expected);
+    free(value);
+}
+
+TEST_P(XconfStateValidationTest, FlashImageCriticalEventUsesValidatedValue) {
+    EXPECT_CALL(external, eventManager(_, _)).Times(AnyNumber());
+    EXPECT_CALL(external, eventManager(StrEq("MaintenanceMGR"), StrEq(MAINT_CRITICAL_UPDATE)))
+        .Times(GetParam().canary ? 0 : 1);
+    EXPECT_CALL(external, updateFWDownloadStatus(_, _)).Times(1);
+    EXPECT_CALL(device, getJsonRpcData(_, _, _, _)).Times(0);
+    EXPECT_EQ(flashImage("https://mock.example/fw", "/tmp/state_test.bin", "true", "2",
+                         PDRI_UPGRADE, "true", 3), 0);
+}
+
+TEST_P(XconfStateValidationTest, PostFlashPreparingEventUsesValidatedValue) {
+    EXPECT_CALL(external, eventManager(_, _)).Times(AnyNumber());
+    EXPECT_CALL(device, filePresentCheck(StrEq("/tmp/fw_preparing_to_reboot"))).WillOnce(Return(-1));
+    EXPECT_CALL(external, eventManager(StrEq(FW_STATE_EVENT), StrEq(FW_STATE_PREPARING_TO_REBOOT)))
+        .Times(GetParam().canary ? 0 : 1);
+    EXPECT_CALL(device, getJsonRpcData(_, _, _, _)).Times(0);
+    EXPECT_EQ(postFlash("true", "state_test.bin", PDRI_UPGRADE, "true", 3), 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(Contents, XconfStateValidationTest, ::testing::Values(
+    XconfStateCase{"True", "TRUE", false, false},
+    XconfStateCase{"TrueLF", "TRUE\n", false, false},
+    XconfStateCase{"TrueCRLF", "TRUE\r\n", false, false},
+    XconfStateCase{"Canary", "CANARY", false, true},
+    XconfStateCase{"CanaryLF", "CANARY\n", false, true},
+    XconfStateCase{"CanaryCRLF", "CANARY\r\n", false, true},
+    XconfStateCase{"Missing", "", true, false},
+    XconfStateCase{"Empty", "", false, false},
+    XconfStateCase{"False", "FALSE", false, false},
+    XconfStateCase{"LowercaseCanary", "canary", false, true},
+    XconfStateCase{"LowercaseTrue", "true", false, false},
+    XconfStateCase{"MixedTrue", "TrUe", false, false},
+    XconfStateCase{"MixedTrueCRLF", "TrUe\r\n", false, false},
+    XconfStateCase{"MixedCanary", "CaNaRy", false, true},
+    XconfStateCase{"LowercaseCanaryLF", "canary\n", false, true},
+    XconfStateCase{"LowercaseCanaryCRLF", "canary\r\n", false, true},
+    XconfStateCase{"TrueSuffix", "TRUEextra", false, false},
+    XconfStateCase{"LowercaseExtraToken", "canary x", false, false},
+    XconfStateCase{"LeadingSpace", " CANARY", false, false},
+    XconfStateCase{"TrailingSpace", "CANARY ", false, false},
+    XconfStateCase{"ExtraToken", "CANARY x", false, false},
+    XconfStateCase{"ExtraLine", "CANARY\nTRUE", false, false},
+    XconfStateCase{"DoubleLF", "CANARY\n\n", false, false},
+    XconfStateCase{"BareCR", "CANARY\r", false, false},
+    XconfStateCase{"EmbeddedNul", std::string("CANARY\0", 7), false, false},
+    XconfStateCase{"NineBytes", "CANARYxxx", false, false},
+    XconfStateCase{"Oversized", std::string(64, 'A'), false, false}
+), [](const ::testing::TestParamInfo<XconfStateCase> &info) { return info.param.name; });
 
 static void RunCanaryPowerStateTest(const char *responseJson, int rpcResult, bool expectDeferred)
 {
@@ -1955,6 +2595,103 @@ TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_ParsesPerArtifactURLs)
     g_DeviceUtilsMock = nullptr;
 }
 
+TEST(DirectCDNParsingTest, RejectsTruncatedFirmwareAndPDRIFilenamesFromRawJson)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+
+    const std::string tooLongPci(sizeof(((XCONFRES *)0)->cloudFWFile), 'A');
+    std::string pciJson = "{\"firmwareFilename\":\"" + tooLongPci + "\"}";
+    XCONFRES pciResponse = {};
+    EXPECT_EQ(getXconfRespData(&pciResponse, &pciJson[0]), -1);
+
+    const std::string tooLongPdri(sizeof(((XCONFRES *)0)->cloudPDRIVersion), 'A');
+    std::string pdriJson = "{\"firmwareFilename\":\"ABCD_image.bin\",\"additionalFwVerInfo\":\"" +
+                           tooLongPdri + "\"}";
+    XCONFRES pdriResponse = {};
+    EXPECT_EQ(getXconfRespData(&pdriResponse, &pdriJson[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
+TEST(DirectCDNParsingTest, RejectsTruncatedPeripheralNameFromRawJson)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(true));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+    char peripheralProduct[128] = {};
+    ASSERT_EQ(getPeripheralProduct(peripheralProduct, sizeof(peripheralProduct)), 0);
+    const std::string tooLongPeripheral(sizeof(((XCONFRES *)0)->peripheralFirmwares), 'A');
+    std::string json = "{\"firmwareFilename\":\"ABCD_image.bin\",\"" + std::string(peripheralProduct) +
+                       "\":\"" + tooLongPeripheral + "\",\"" + peripheralProduct +
+                       "_URL\":\"https://mock/remote.tgz\"}";
+    XCONFRES response = {};
+    EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
+TEST(DirectCDNParsingTest, RejectsTruncatedLegacyPeripheralListFromRawJson)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+    const std::string tooLongPeripheral(sizeof(((XCONFRES *)0)->peripheralFirmwares), 'A');
+    std::string json = "{\"firmwareFilename\":\"ABCD_image.bin\",\"remCtrlProduct\":\"" +
+                       tooLongPeripheral + "\"}";
+    XCONFRES response = {};
+    EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
+TEST(DirectCDNParsingTest, RejectsLegacyPeripheralListWithoutRoomForCallerDelimiter)
+{
+    NiceMock<DeviceUtilsMock> localMock;
+    DeviceUtilsMock *previous = g_DeviceUtilsMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(false));
+    EXPECT_CALL(localMock, t2ValNotify(_, _)).Times(0);
+    const std::string maxStoredValue(sizeof(((XCONFRES *)0)->peripheralFirmwares) - 1, 'A');
+    std::string json = "{\"firmwareFilename\":\"ABCD_image.bin\",\"remCtrlProduct\":\"" +
+                       maxStoredValue + "\"}";
+    XCONFRES response = {};
+    EXPECT_EQ(getXconfRespData(&response, &json[0]), -1);
+    g_DeviceUtilsMock = previous;
+}
+
+/* GetJsonVal reports the full source length, so a value that fills the field must be rejected, not truncated. */
+TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_RejectsTruncatedUrls)
+{
+    DeviceUtilsMock localMock;
+    g_DeviceUtilsMock = &localMock;
+    EXPECT_CALL(localMock, isDirectCDNEnabled()).WillRepeatedly(Return(true));
+
+    char product[128] = {0};
+    ASSERT_EQ(getPeripheralProduct(product, sizeof(product)), 0);
+    const std::string prefix = "https://cdn.example.com/";
+    const std::string fits(sizeof(((XCONFRES *)0)->firmwareUrl) - 1 - prefix.size(), 'A');
+    const std::string overflows(sizeof(((XCONFRES *)0)->firmwareUrl) - prefix.size(), 'A');
+    const std::string keys[] = {"firmware_URL", "additionalFwVerInfo_URL", std::string(product) + "_URL"};
+
+    for (const std::string &key : keys) {
+        XCONFRES accepted;
+        memset(&accepted, 0, sizeof(accepted));
+        std::string okJson = "{\"" + key + "\":\"" + prefix + fits + "\"}";
+        EXPECT_EQ(getXconfRespData(&accepted, &okJson[0]), 0) << key;
+
+        XCONFRES rejected;
+        memset(&rejected, 0, sizeof(rejected));
+        std::string badJson = "{\"" + key + "\":\"" + prefix + overflows + "\"}";
+        EXPECT_EQ(getXconfRespData(&rejected, &badJson[0]), -1) << key;
+    }
+    g_DeviceUtilsMock = &Deviceglobal;
+}
+
 TEST(DirectCDNParsingTest, getXconfRespData_DirectCDN_Disabled_LegacyPath)
 {
     XCONFRES response;
@@ -2322,6 +3059,7 @@ TEST(DirectCDNBypassTest, DirectCDN_SuccessNoFallbackNeeded) {
  * When downloadFile returns 0 and HTTP 200, checkTriggerUpgrade returns success.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Success_ReturnsZero) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2363,6 +3101,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Success_ReturnsZero) {
  * Network connectivity issue (curl error 7) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_TransientCurlError_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2405,6 +3144,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_TransientCurlError_ReturnsRetryErr) {
  * CURLTIMEOUT (28) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Timeout_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2447,6 +3187,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Timeout_ReturnsRetryErr) {
  * CURL_LOW_BANDWIDTH (18) is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_LowBandwidth_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2488,6 +3229,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_LowBandwidth_ReturnsRetryErr) {
  * Server-side Service Unavailable is classified as retryable.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Http503_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2529,6 +3271,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PCI_Http503_ReturnsRetryErr) {
  * HTTP Not Found is classified as non-retryable permanent failure.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PCI_Http404_ReturnsPermanentFailure) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2598,6 +3341,7 @@ TEST(DirectCDNRetryTest, PerArtifact_EmptyFilename_SkipsAndReturnsZero) {
  * Validates PDRI path uses pdriUrl correctly.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_Success_ReturnsZero) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2639,6 +3383,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_Success_ReturnsZero) {
  * DNS resolution failure is classified as retryable for PDRI.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_TransientError_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -2742,6 +3487,90 @@ protected:
         g_DeviceUtilsMock = &Deviceglobal;
     }
 };
+
+TEST_F(DirectCDNOrchestratorTest, RejectsArtifactDestinationsTooLongForDownloaderPathname) {
+    EXPECT_CALL(mockexternal, isUpgradeInProgress()).Times(2).WillRepeatedly(Return(false));
+    EXPECT_CALL(mockfileops, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(mockfileops, codebigdownloadFile(_, _, _, _, _)).Times(0);
+
+    XCONFRES pci = {};
+    snprintf(pci.firmwareUrl, sizeof(pci.firmwareUrl), "%s", "https://cdn.example.com/pci.bin");
+    memset(pci.cloudFWFile, 'A', sizeof(pci.cloudFWFile) - 1);
+    pci.cloudFWFile[sizeof(pci.cloudFWFile) - 1] = '\0';
+    EXPECT_EQ(checkTriggerUpgrade(&pci, "testModel", PCI_UPGRADE), -1);
+
+    XCONFRES peripheral = {};
+    snprintf(peripheral.remCtrlUrl, sizeof(peripheral.remCtrlUrl), "%s", "https://cdn.example.com/peripheral.tgz");
+    memset(peripheral.peripheralFirmwares, 'A', 127);
+    peripheral.peripheralFirmwares[127] = '\0';
+    EXPECT_EQ(checkTriggerUpgrade(&peripheral, "testModel", PERIPHERAL_UPGRADE), -1);
+}
+
+/* Direct CDN uses a separate per-artifact route, so reject traversal before invoking its downloader. */
+TEST_F(DirectCDNOrchestratorTest, PeripheralTraversalRejectedBeforeDownload) {
+    XCONFRES response;
+    memset(&response, 0, sizeof(response));
+    strncpy(response.remCtrlUrl, "https://cdn.example.com/peripheral.tgz", sizeof(response.remCtrlUrl) - 1);
+    strncpy(response.peripheralFirmwares, "../XR11_firmware_1", sizeof(response.peripheralFirmwares) - 1);
+
+    EXPECT_CALL(mockexternal, isUpgradeInProgress()).WillOnce(Return(false));
+    EXPECT_CALL(mockfileops, downloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_CALL(mockfileops, codebigdownloadFile(_, _, _, _, _)).Times(0);
+    EXPECT_EQ(checkTriggerUpgrade(&response, "testModel", PERIPHERAL_UPGRADE), -1);
+}
+
+TEST(DirectCDNArtifactPathTest, AcceptsExactFitUrlAndDestination) {
+    char url_buffer[10];
+    char path_buffer[6];
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", "/d", "fw", "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), 0);
+    EXPECT_STREQ(url_buffer, "https://x");
+    EXPECT_STREQ(path_buffer, "/d/fw");
+}
+
+TEST(DirectCDNArtifactPathTest, RejectsUrlTruncation) {
+    char url_buffer[9];
+    char path_buffer[6];
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", "/d", "fw", "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), -1);
+    EXPECT_STREQ(url_buffer, "");
+    EXPECT_STREQ(path_buffer, "");
+}
+
+TEST(DirectCDNArtifactPathTest, RejectsDestinationTruncation) {
+    char url_buffer[10];
+    char path_buffer[5];
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", "/d", "fw", "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), -1);
+    EXPECT_STREQ(url_buffer, "");
+    EXPECT_STREQ(path_buffer, "");
+}
+
+/* The destination is later copied into the 128-byte FileDwnl_t.pathname, so a larger caller buffer must not widen the limit. */
+TEST(DirectCDNArtifactPathTest, RejectsDestinationBeyondDownloaderPathname) {
+    char url_buffer[64];
+    char path_buffer[512];
+    const std::string directory = "/opt/CDL";
+    const std::string fits(DWNL_PATH_FILE_LEN - 1 - directory.size() - 1, 'A');
+    const std::string overflows = fits + "A";
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", directory.c_str(), fits.c_str(), "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), 0);
+    EXPECT_EQ(strlen(path_buffer), (size_t)DWNL_PATH_FILE_LEN - 1);
+
+    EXPECT_EQ(buildDirectCdnArtifactPaths("https://x", directory.c_str(), overflows.c_str(), "",
+                                         url_buffer, sizeof(url_buffer),
+                                         path_buffer, sizeof(path_buffer)), -1);
+    EXPECT_STREQ(url_buffer, "");
+    EXPECT_STREQ(path_buffer, "");
+}
 
 TEST_F(DirectCDNOrchestratorTest, HappyPath_AllArtifactsSucceed_ReturnsZero) {
     const char *xconf_json = "{"
@@ -3042,6 +3871,7 @@ TEST(LegacyPeripheralRouteTest, UpdatesContextRouteForInitialDownloadAndRetry) {
  * to the local save path.
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenNoBinSuffix_AppendsBinToPath) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3086,6 +3916,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenNoBinSuffix_AppendsBinToPath) {
  * double-append (no .bin.bin in the local save path).
  */
 TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenBinSuffixPresent_PathUnchanged) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
@@ -3131,6 +3962,7 @@ TEST(DirectCDNRetryTest, PerArtifact_PDRI_WhenBinSuffixPresent_PathUnchanged) {
  * as retryable so the orchestrator can re-query XConf for fresh URLs.
  */
 TEST(DirectCDNRetryTest, PerArtifact_WhenHttp403Received_ReturnsRetryErr) {
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
     MockDownloadFileOps mockfileops;
     global_mockdownloadfileops_ptr = &mockfileops;
     MockExternal mockexternal;
