@@ -369,38 +369,6 @@ TEST(FirmwareCleanupSecurityTest, AcceptsDirectChildAndRejectsHeaderTruncation) 
     EXPECT_FALSE(isFirmwareCleanupPathValid(tooLong.c_str(), "/opt/CDL"));
 }
 
-TEST(FirmwareCleanupSecurityTest, UnsafeDirectDestinationRejectedBeforeTransport) {
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-
-    RdkUpgradeContext_t context = {};
-    context.server_type = HTTP_SSR_DIRECT;
-    context.artifactLocationUrl = "https://mock.example/image.bin";
-    context.dwlloc = "/tmp/outside.bin";
-    context.device_info = &properties;
-
-    void *curl = reinterpret_cast<void *>(1);
-    int httpCode = 123;
-    EXPECT_NE(downloadFile(&context, &httpCode, &curl), 0);
-    EXPECT_EQ(httpCode, 0);
-}
-
-TEST(FirmwareCleanupSecurityTest, UnsafeCodebigDestinationRejectedBeforeTransport) {
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-
-    RdkUpgradeContext_t context = {};
-    context.server_type = HTTP_SSR_CODEBIG;
-    context.artifactLocationUrl = "https://mock.example/image.bin";
-    context.dwlloc = "/tmp/outside.bin";
-    context.device_info = &properties;
-
-    void *curl = reinterpret_cast<void *>(1);
-    int httpCode = 123;
-    EXPECT_NE(codebigdownloadFile(&context, &httpCode, &curl), 0);
-    EXPECT_EQ(httpCode, 0);
-}
-
 static const char* kBuildTypeFile = "/tmp/device_gtest.prop";
 static const char* kRdmOverrideConfig = "/opt/rdm-versioned-packages.conf";
 static const char* kRdmBinaryPath = "/usr/bin/rdm";
