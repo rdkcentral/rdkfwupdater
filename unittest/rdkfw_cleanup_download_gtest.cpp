@@ -103,15 +103,10 @@ TEST(FirmwareCleanupDownloadTest, FailedDownloadRemovesImageAndHeaderOnly)
     context.immed_reboot_flag = "false";
     context.disableStatsUpdate = const_cast<char *>("yes");
     context.direct_cdn = true;
-    context.device_info = &properties;
     context.rfc_list = &rfc;
+    context.device_info = &properties;
 
-    ON_CALL(interface, getAppMode()).WillByDefault(testing::Return(APP_BACKGROUND));
-    ON_CALL(device, isInStateRed()).WillByDefault(testing::Return(false));
-    ON_CALL(external, isDwnlBlock(testing::_)).WillByDefault(testing::Return(0));
-    ON_CALL(external, isThrottleEnabled(testing::_, testing::_, testing::_)).WillByDefault(testing::Return(false));
-    ON_CALL(external, isOCSPEnable()).WillByDefault(testing::Return(0));
-    ON_CALL(external, isIncremetalCDLEnable(testing::_)).WillByDefault(testing::Return(0));
+    // NiceMock defaults (0/false/APP_BACKGROUND) already cover app mode, state red, block, throttle, OCSP, incremental CDL.
     ON_CALL(device, doCurlInit()).WillByDefault(testing::Return(reinterpret_cast<void *>(1)));
     ON_CALL(device, doStopDownload(testing::_)).WillByDefault(testing::Return());
     ON_CALL(external, doHttpFileDownload(testing::_, testing::_, testing::_, testing::_, testing::_, testing::_))
