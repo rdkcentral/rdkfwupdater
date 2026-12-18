@@ -1339,11 +1339,11 @@ int main(int argc, char *argv[]) {
     *response.dlAppBundle = 0;
     *response.cloudPDRIVersion = 0;
     SWLOG_INFO("Starting c method rdkvfwupgrader\n");
-    t2CountNotify("SYST_INFO_C_CDL", 1);
     
     snprintf(disableStatsUpdate, sizeof(disableStatsUpdate), "%s","no");
 
     ret = initialize();
+    t2CountNotify("SYST_INFO_C_CDL", 1);
     if (1 != ret) {
         SWLOG_ERROR( "initialize(): Fail:%d\n", ret);
         log_exit();
