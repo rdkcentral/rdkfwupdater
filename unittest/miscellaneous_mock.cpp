@@ -49,7 +49,7 @@ public:
 MockDownloadFileOps* global_mockdownloadfileops_ptr;
 
 extern "C" {
-#ifndef GTEST_REAL_DOWNLOAD_FILE
+#ifndef GTEST_CLEANUP_DOWNLOAD
     int downloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl) {
         return global_mockdownloadfileops_ptr->downloadFile(context->server_type, context->artifactLocationUrl, context->dwlloc, context->pPostFields, httpCode);
     }
