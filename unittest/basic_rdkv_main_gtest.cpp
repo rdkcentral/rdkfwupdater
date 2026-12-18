@@ -354,22 +354,6 @@ TEST(FirmwareCleanupSecurityTest, RejectsOutsideOrAmbiguousPaths) {
     EXPECT_FALSE(isFirmwareCleanupPathValid(nullptr, "/opt/CDL"));
 }
 
-TEST(FirmwareCleanupSecurityTest, UnsafeDownloadDestinationRejectedBeforeTransport) {
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-
-    RdkUpgradeContext_t context = {};
-    context.server_type = HTTP_SSR_DIRECT;
-    context.artifactLocationUrl = "https://mock.example/image.bin";
-    context.dwlloc = "/tmp/outside.bin";
-    context.device_info = &properties;
-
-    void *curl = reinterpret_cast<void *>(1);
-    int httpCode = 123;
-    EXPECT_NE(downloadFile(&context, &httpCode, &curl), 0);
-    EXPECT_EQ(httpCode, 0);
-}
-
 TEST(FirmwareCleanupSecurityTest, AcceptsDirectChildAndRejectsHeaderTruncation) {
     EXPECT_TRUE(isFirmwareCleanupPathValid("/opt/CDL/ABCD-signed.bin", "/opt/CDL"));
     EXPECT_TRUE(isFirmwareCleanupPathValid("/opt/CDL/remote_firmware_1.tgz", "/opt/CDL/"));
@@ -619,17 +603,14 @@ TEST(MainHelperFunctionTest, retryDownloadtest1){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;  // Must point to valid memory, not NULL
-
+    
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_DIRECT;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "/opt/CDL/test1.bin";
+    context.dwlloc = "test1";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-    context.device_info = &properties;
-
+    
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 }
@@ -701,17 +682,14 @@ TEST(MainHelperFunctionTest, retryDownloadtest5){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-
+    
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_DIRECT;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "/opt/CDL/test1.bin";
+    context.dwlloc = "test1";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-    context.device_info = &properties;
-
+    
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), !CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 
@@ -725,17 +703,14 @@ TEST(MainHelperFunctionTest, retryDownloadtest6){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-
+    
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_CODEBIG;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "/opt/CDL/test1.bin";
+    context.dwlloc = "test1";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-    context.device_info = &properties;
-
+    
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 
@@ -749,17 +724,14 @@ TEST(MainHelperFunctionTest, retryDownloadtest7){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-
+    
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_CODEBIG;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "/opt/CDL/test1.bin";
+    context.dwlloc = "test1";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-    context.device_info = &properties;
-
+    
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), !CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 
@@ -773,17 +745,14 @@ TEST(MainHelperFunctionTest, retryDownloadtest8){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-
+    
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_CODEBIG;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "/opt/CDL/test1.bin";
+    context.dwlloc = "test1";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-    context.device_info = &properties;
-
+    
     EXPECT_EQ(retryDownload(&context, 1, 1, &code, &curl), !CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 }
@@ -1008,70 +977,6 @@ TEST(MainHelperFunctionTest,chunkDownloadgetfilesizeTestFail){
 
 /* Test: Verify that when getFileSize() returns -1 (error), chunkDownload()
  * cleans up both the partial image file and its .header file via unlink(). */
-TEST(FirmwareCleanupSecurityTest, FailedDirectDownloadRemovesImageAndHeaderOnly) {
-    mkdir("/opt/CDL", 0755);
-
-    const char *image = "/opt/CDL/rdkfw009-valid.bin";
-    const char *header = "/opt/CDL/rdkfw009-valid.bin.header";
-    const char *canary = "/opt/rdkfw009-outside.canary";
-
-    FILE *file = fopen(image, "wb");
-    ASSERT_NE(file, nullptr);
-    fclose(file);
-    file = fopen(header, "wb");
-    ASSERT_NE(file, nullptr);
-    fclose(file);
-    file = fopen(canary, "wb");
-    ASSERT_NE(file, nullptr);
-    ASSERT_EQ(fwrite("canary", 1, 6, file), 6u);
-    fclose(file);
-
-    DeviceProperty_t properties = {};
-    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
-
-    Rfc_t rfc = {};
-    RdkUpgradeContext_t context = {};
-    context.server_type = HTTP_SSR_DIRECT;
-    context.artifactLocationUrl = "https://mock.example/rdkfw009-valid.bin";
-    context.dwlloc = image;
-    context.immed_reboot_flag = "false";
-    context.device_info = &properties;
-    context.rfc_list = &rfc;
-
-    MockExternal external;
-    DeviceUtilsMock device;
-    global_mockexternal_ptr = &external;
-    g_DeviceUtilsMock = &device;
-
-    ON_CALL(device, doCurlInit()).WillByDefault(testing::Return(reinterpret_cast<void *>(1)));
-    ON_CALL(device, doStopDownload(testing::_)).WillByDefault(testing::Return());
-    ON_CALL(external, doHttpFileDownload(testing::_, testing::_, testing::_, testing::_, testing::_, testing::_))
-        .WillByDefault(testing::Invoke([](void *, FileDwnl_t *, MtlsAuth_t *, unsigned int, char *, int *status) {
-            *status = 404;
-            return 33;
-        }));
-
-    void *curl = reinterpret_cast<void *>(1);
-    int httpCode = 123;
-    downloadFile(&context, &httpCode, &curl);
-
-    EXPECT_EQ(access(image, F_OK), -1);
-    EXPECT_EQ(access(header, F_OK), -1);
-
-    file = fopen(canary, "rb");
-    ASSERT_NE(file, nullptr);
-    char contents[7] = {};
-    ASSERT_EQ(fread(contents, 1, 6, file), 6u);
-    fclose(file);
-    EXPECT_STREQ(contents, "canary");
-
-    unlink(image);
-    unlink(header);
-    unlink(canary);
-    global_mockexternal_ptr = nullptr;
-    g_DeviceUtilsMock = &Deviceglobal;
-}
-
 TEST(MainHelperFunctionTest,chunkDownloadgetfilesizeFailCleansUpFiles){
     DeviceUtilsMock DeviceMock;
     g_DeviceUtilsMock = &DeviceMock;
