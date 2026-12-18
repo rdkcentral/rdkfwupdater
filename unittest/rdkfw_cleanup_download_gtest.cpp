@@ -26,7 +26,6 @@ DeviceProperty_t device_info = {};
 Rfc_t rfc_list = {};
 ImageDetails_t cur_img_detail = {};
 
-void getPidStore(const char *, const char *) {}
 void setDwnlState(int) {}
 }
 
