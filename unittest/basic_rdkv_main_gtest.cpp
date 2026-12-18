@@ -619,14 +619,17 @@ TEST(MainHelperFunctionTest, retryDownloadtest1){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;  // Must point to valid memory, not NULL
-    
+
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_DIRECT;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "test1";
+    context.dwlloc = "/opt/CDL/test1.bin";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    
+    DeviceProperty_t properties = {};
+    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
+    context.device_info = &properties;
+
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 }
@@ -698,14 +701,17 @@ TEST(MainHelperFunctionTest, retryDownloadtest5){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-    
+
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_DIRECT;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "test1";
+    context.dwlloc = "/opt/CDL/test1.bin";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    
+    DeviceProperty_t properties = {};
+    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
+    context.device_info = &properties;
+
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), !CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 
@@ -719,14 +725,17 @@ TEST(MainHelperFunctionTest, retryDownloadtest6){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-    
+
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_CODEBIG;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "test1";
+    context.dwlloc = "/opt/CDL/test1.bin";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    
+    DeviceProperty_t properties = {};
+    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
+    context.device_info = &properties;
+
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 
@@ -740,14 +749,17 @@ TEST(MainHelperFunctionTest, retryDownloadtest7){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-    
+
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_CODEBIG;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "test1";
+    context.dwlloc = "/opt/CDL/test1.bin";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    
+    DeviceProperty_t properties = {};
+    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
+    context.device_info = &properties;
+
     EXPECT_EQ(retryDownload(&context, 1, 0, &code, &curl), !CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 
@@ -761,14 +773,17 @@ TEST(MainHelperFunctionTest, retryDownloadtest8){
     int force_exit = 0;
     int dummy_curl = 0;
     void *curl = &dummy_curl;
-    
+
     RdkUpgradeContext_t context = {};
     context.server_type = HTTP_SSR_CODEBIG;
     context.artifactLocationUrl = "test";
-    context.dwlloc = "test1";
+    context.dwlloc = "/opt/CDL/test1.bin";
     context.pPostFields = (char*)"test2";
     context.force_exit = &force_exit;
-    
+    DeviceProperty_t properties = {};
+    snprintf(properties.difw_path, sizeof(properties.difw_path), "%s", "/opt/CDL");
+    context.device_info = &properties;
+
     EXPECT_EQ(retryDownload(&context, 1, 1, &code, &curl), !CURL_SUCCESS);
     global_mockdownloadfileops_ptr = NULL;
 }
