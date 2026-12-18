@@ -475,6 +475,12 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
 
             while( pFW != NULL )
             {
+                if (!isFirmwareFilenameValid(pFW)) {
+                    SWLOG_ERROR("%s: rejected unsafe peripheral filename\n", __FUNCTION__);
+                    iRet = -1;
+                    pFW = strtok_r(NULL, ",", &pSavedFW);
+                    continue;
+                }
                 bTriggerDL = true;
 
                 SWLOG_INFO( "%s: pFW = %s\n", __FUNCTION__, pFW );
@@ -539,8 +545,22 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
                 }
                 if( bTriggerDL == true )
                 {
-                    snprintf( cSourceURL, sizeof(cSourceURL), "%s/%s.tgz", pCloudFWLocation, pFW );
-                    snprintf( cDLStoreLoc, sizeof(cDLStoreLoc), "%s/%s.tgz",  device_info.difw_path, pFW );         // where on the device the file downloads to
+                    int urlLength = snprintf(cSourceURL, sizeof(cSourceURL), "%s/%s.tgz", pCloudFWLocation, pFW);
+                    int pathLength = snprintf(cDLStoreLoc, sizeof(cDLStoreLoc), "%s/%s.tgz", device_info.difw_path, pFW);
+                    if (urlLength < 0 || (size_t)urlLength >= sizeof(cSourceURL) ||
+                        pathLength < 0 || (size_t)pathLength >= sizeof(cDLStoreLoc)) {
+                        SWLOG_ERROR("%s: peripheral destination or URL exceeds capacity\n", __FUNCTION__);
+                        iRet = -1;
+                        pFW = strtok_r(NULL, ",", &pSavedFW);
+                        continue;
+                    }
+                    size_t previousDownloadedLen = szRunningLen;
+                    if (!appendDownloadedVersion(pDownloadedVers, DOWNLOADED_VERS_SIZE, &szRunningLen, pFW))
+                    {
+                        SWLOG_ERROR("%s: Peripheral download list exceeds %zu bytes\n", __FUNCTION__, (size_t)DOWNLOADED_VERS_SIZE);
+                        iRet = -1;
+                        break;
+                    }
 
                     SWLOG_INFO( "%s: firmware filename with path = %s\n", __FUNCTION__,  cDLStoreLoc );
                     if( filePresentCheck( cDLStoreLoc ) != 0 )
@@ -575,22 +595,18 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
                                    __FUNCTION__, rdkv_upgrade_strerror(iCurlCode), iCurlCode);
                         // Daemon continues running - just log error and continue
                         iRet = -1;
+                        pDownloadedVers[previousDownloadedLen] = '\0';
+                        szRunningLen = previousDownloadedLen;
                     } else if( iCurlCode == 0 && http_code == 200 )
                     {
-                        if( szRunningLen )
-                        {
-                            snprintf( pDownloadedVers + szRunningLen, DOWNLOADED_VERS_SIZE - szRunningLen, "," );
-                            ++szRunningLen;
-                        }
-                        szRunningLen += snprintf( pDownloadedVers + szRunningLen,
-                                                   DOWNLOADED_VERS_SIZE - szRunningLen, "%s.tgz", pFW );
-
                         snprintf( cTmpPrevVerBuf, sizeof(cTmpPrevVerBuf), "%s.tgz is successful", pFW );      // reuse buf
                         t2ValNotify( "xr_fwdnld_split", cTmpPrevVerBuf );
                     }
                     else
                     {
                         iRet = -1;
+                        pDownloadedVers[previousDownloadedLen] = '\0';
+                        szRunningLen = previousDownloadedLen;
                         SWLOG_ERROR( "%s: Peripheral download failed with curl return = %d, http_code = %d\n",
                                      __FUNCTION__, iCurlCode, http_code );
                     }
@@ -603,6 +619,9 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
             {
                 if( (fp=fopen( DOWNLOADED_PERIPHERAL_VERSION, "a")) != NULL )
                 {
+                    if (pPrevDlVers != NULL && *pPrevDlVers) {
+                        fputc(',', fp);
+                    }
                     fprintf( fp, "%s", pDownloadedVers );
                     fclose( fp );
                 }
@@ -639,12 +658,18 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
     char dwlpath_filename[DWNL_PATH_FILE_LEN1];
     FILE *fp = NULL;
     int optout = -1;
+    int pathLength;
 
     imageHTTPURL[0] = 0;
     dwlpath_filename[0] = 0;
-    if (model == NULL) {
+    if (model == NULL || pResponse == NULL) {
         SWLOG_ERROR("%s : Parameter is NULL\n", __FUNCTION__);
         return upgrade_status;
+    }
+    if ((pResponse->cloudFWFile[0] && !isFirmwareFilenameValid(pResponse->cloudFWFile)) ||
+        (pResponse->cloudPDRIVersion[0] && !isFirmwareFilenameValid(pResponse->cloudPDRIVersion))) {
+        SWLOG_ERROR("%s: rejected unsafe firmware filename\n", __FUNCTION__);
+        return -1;
     }
     if (true == isUpgradeInProgress()) {
         SWLOG_ERROR("Exiting from DEVICE INITIATED HTTP CDL\nAnother upgrade is in progress\n");
@@ -686,14 +711,24 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
                 }
 	        }
     	}
-        snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s",
+                              device_info.difw_path, pResponse->cloudFWFile);
+        if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+            SWLOG_ERROR("%s: PCI destination exceeds downloader pathname capacity\n", __FUNCTION__);
+            return -1;
+        }
+        int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                 pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+            SWLOG_ERROR("%s: PCI download URL is too long\n", __FUNCTION__);
+            return -1;
+        }
         SWLOG_INFO("imageHTTPURL=%s\n", imageHTTPURL);
         fp = fopen(DWNL_URL_VALUE, "w");
         if (fp != NULL) {
             fprintf(fp, "%s\n", imageHTTPURL);
             fclose(fp);
         }
-	snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudFWFile);
 	SWLOG_INFO("DWNL path with img name=%s\n", dwlpath_filename);
 	eraseFolderExceParamFile(device_info.difw_path, pResponse->cloudFWFile, pResponse->cloudPDRIVersion,device_info.model);
         // context structure for PCI rdkv_upgrade_request
@@ -732,12 +767,25 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
             SWLOG_INFO("cloudImmediateRebootFlag is %s. Starting PDRI upgrade check ... \n", pResponse->cloudImmediateRebootFlag);
             if ((strstr(pResponse->cloudPDRIVersion, ".bin")) == NULL) {
                 optout = strnlen( pResponse->cloudPDRIVersion, sizeof(pResponse->cloudPDRIVersion) );   // reuse variable
+                if ((size_t)optout + sizeof(".bin") > sizeof(pResponse->cloudPDRIVersion)) {
+                    SWLOG_ERROR("%s: PDRI filename cannot fit .bin suffix\n", __FUNCTION__);
+                    return -1;
+                }
                 snprintf( pResponse->cloudPDRIVersion + optout, sizeof(pResponse->cloudPDRIVersion) - optout, ".bin" ); // prevent buffer overflow
                 SWLOG_INFO("Added .bin in pdri image=%s\n", pResponse->cloudPDRIVersion);
             }
-            snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
+            pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudPDRIVersion);
+            if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+                SWLOG_ERROR("%s: PDRI destination exceeds downloader pathname capacity\n", __FUNCTION__);
+                return -1;
+            }
+            int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                     pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
+            if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+                SWLOG_ERROR("%s: PDRI download URL is too long\n", __FUNCTION__);
+                return -1;
+            }
             SWLOG_INFO("pdri imageHTTPURL=%s\n", imageHTTPURL);
-            snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudPDRIVersion);
             SWLOG_INFO("pdri DWNL path with img name=%s\n", dwlpath_filename);
             if (true == valid_pci_status && pci_curl_code == 0) {
                 SWLOG_INFO("Adding a sleep of 30secs to avoid the PCI PDRI race condition during flashing\n");
@@ -780,11 +828,17 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type
         pdri_curl_code = 0;
     }
     if ((0 == (filePresentCheck("/etc/os-release"))) && (*pResponse->peripheralFirmwares != 0)) {
-        strncat(pResponse->peripheralFirmwares, ",", sizeof(pResponse->peripheralFirmwares) - 1);
-        pResponse->peripheralFirmwares[sizeof(pResponse->peripheralFirmwares) - 1] = '\0';
-	SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n", pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
-        peripheral_curl_code = peripheral_firmware_dndl( pResponse->cloudFWLocation, pResponse->peripheralFirmwares );
-        SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        if (!appendPeripheralListDelimiter(pResponse->peripheralFirmwares,
+                                           sizeof(pResponse->peripheralFirmwares))) {
+            SWLOG_ERROR("%s: peripheral firmware list has no room for delimiter; skipping\n", __FUNCTION__);
+            peripheral_curl_code = -1;
+        } else {
+            SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n",
+                       pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
+            peripheral_curl_code = peripheral_firmware_dndl(pResponse->cloudFWLocation,
+                                                             pResponse->peripheralFirmwares);
+            SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        }
     } else {
         SWLOG_INFO("Skipping Peripheral Download\n");
     }
@@ -814,9 +868,7 @@ int startFactoryProtectService(void)
     *jsondata = 0;
     RunCommand( eWpeFrameworkSecurityUtility, NULL, jsondata, sizeof(jsondata) );
     
-    SWLOG_INFO("token jsondata=%s\n", jsondata);
     getJRPCTokenData(token, jsondata, sizeof(token));
-    SWLOG_INFO("token after parse=%s\n", token);
     req_data.pHeaderData = header;
     req_data.pDlHeaderData = NULL;
     snprintf(token_header, sizeof(token_header), "Authorization: Bearer %s", token);
@@ -825,7 +877,6 @@ int startFactoryProtectService(void)
     snprintf(req_data.url, sizeof(req_data.url), "%s", url);
     SWLOG_INFO("%s: url=%s\n", __FUNCTION__, req_data.url);
     SWLOG_INFO("%s: header=%s\n", __FUNCTION__, req_data.pHeaderData);
-    SWLOG_INFO("%s: token_header=%s\n", __FUNCTION__, token_header);
     Curl_req = doCurlInit();
     if (Curl_req != NULL) {
         curl_ret_code = doCurlPutRequest(Curl_req, &req_data, token_header, &httpCode );

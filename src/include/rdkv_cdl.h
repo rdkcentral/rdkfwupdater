@@ -95,6 +95,7 @@ typedef struct deviceproperty DeviceProperty_t;
 #define MIN_BUFF_SIZE1 32
 #define SMALL_SIZE_BUFF 8
 #define DWNL_PATH_FILE_LEN 128
+#define DOWNLOAD_PATHNAME_CAPACITY 128
 #define FIRMWARE_FILENAME_MAX_LENGTH 255
 
 /*
@@ -124,6 +125,98 @@ static inline bool isFirmwareFilenameValid(const char *name)
         }
     }
     return index <= FIRMWARE_FILENAME_MAX_LENGTH;
+}
+/* Append the legacy peripheral-list delimiter only when comma and NUL both fit. */
+static inline bool appendPeripheralListDelimiter(char *list, size_t capacity)
+{
+    size_t length;
+
+    if (list == NULL || capacity < 2) {
+        return false;
+    }
+    length = strnlen(list, capacity);
+    if (length == 0 || length >= capacity - 1) {
+        return false;
+    }
+    list[length] = ',';
+    list[length + 1] = '\0';
+    return true;
+}
+
+/*
+ * Append one successfully downloaded peripheral archive to the in-memory
+ * comma-separated list.  The helper reserves space for the optional comma,
+ * firmware name, and .tgz suffix before modifying the buffer, so an
+ * incomplete record is never written and the caller can roll back by keeping
+ * the previous length unchanged.
+ */
+static inline bool appendDownloadedVersion(char *buffer, size_t capacity, size_t *length, const char *firmwareName)
+{
+    size_t remaining;
+    size_t nameLength;
+    size_t separatorLength;
+    size_t used;
+
+    if (buffer == NULL || length == NULL || firmwareName == NULL || *length >= capacity) {
+        return false;
+    }
+
+    used = *length;
+    remaining = capacity - used;
+    nameLength = strlen(firmwareName);
+    separatorLength = used > 0 ? 1 : 0;
+
+    if (nameLength >= remaining) {
+        return false;
+    }
+    remaining -= nameLength;
+    if (sizeof(".tgz") - 1 >= remaining) {
+        return false;
+    }
+    remaining -= sizeof(".tgz") - 1;
+    if (separatorLength >= remaining) {
+        return false;
+    }
+
+    if (separatorLength) {
+        buffer[used++] = ',';
+    }
+    memcpy(buffer + used, firmwareName, nameLength);
+    used += nameLength;
+    memcpy(buffer + used, ".tgz", sizeof(".tgz"));
+    used += sizeof(".tgz") - 1;
+    *length = used;
+    return true;
+}
+#define FLASH_HEADER_PATH_CAPACITY 128
+#define FIRMWARE_CLEANUP_PATH_MAX (FLASH_HEADER_PATH_CAPACITY - sizeof(".header"))
+
+/*
+ * Validate a firmware path before failure cleanup unlinks it or its .header file.
+ *
+ * @param path Candidate firmware path to validate.
+ * @param directory Configured firmware directory the path must be directly under.
+ * @return true when path is a safe direct-child basename and leaves room for
+ *         the .header suffix; false for NULL, malformed, outside, nested, or
+ *         overlong paths.
+ */
+static inline bool isFirmwareCleanupPathValid(const char *path, const char *directory)
+{
+    size_t directoryLength;
+    size_t pathLength;
+    const char *name;
+    if (path == NULL || directory == NULL || directory[0] != '/') return false;
+    directoryLength = strnlen(directory, MAX_BUFF_SIZE);
+    pathLength = strnlen(path, DWNL_PATH_FILE_LEN);
+    if (directoryLength == MAX_BUFF_SIZE || pathLength > FIRMWARE_CLEANUP_PATH_MAX) return false;
+    while (directoryLength > 1 && directory[directoryLength - 1] == '/') --directoryLength;
+    if (directoryLength <= 1 || pathLength <= directoryLength + 1 ||
+        strncmp(path, directory, directoryLength) != 0 || path[directoryLength] != '/') return false;
+    name = path + directoryLength + 1;
+    while (*name == '/') ++name;
+    if (*name == '\0') return false;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
+    return strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == strlen(name);
 }
 
 //TLS values and timeouts

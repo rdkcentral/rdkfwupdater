@@ -33,6 +33,8 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <utility>
+#include <vector>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -127,6 +129,7 @@ protected:
 
     virtual void SetUp() override {
         printf("%s\n", __func__);
+        upgradeRequestTestHandler = nullptr;
         // Clean up test files before each test
         CleanupTestFiles();
         BackupOptoutFileIfPresent();
@@ -147,6 +150,7 @@ protected:
 
     virtual void TearDown() override {
         printf("%s\n", __func__);
+        upgradeRequestTestHandler = nullptr;
         RestoreOptoutFile();
         // Clean up test files after each test
         CleanupTestFiles();
@@ -554,6 +558,26 @@ TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_ValidNoPDRI_ReturnsZero) 
     global_mockexternal_ptr = nullptr;
 }
 
+TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_RejectsDestinationBeyondDownloaderPathCapacity) {
+    MockExternal mock;
+    global_mockexternal_ptr = &mock;
+    strncpy(device_info.maint_status, "false", sizeof(device_info.maint_status) - 1);
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
+    strncpy(cur_img_detail.cur_img_name, "old_image.bin", sizeof(cur_img_detail.cur_img_name) - 1);
+
+    XCONFRES response = {};
+    snprintf(response.cloudFWVersion, sizeof(response.cloudFWVersion), "%s", "ABCD_next");
+    memset(response.cloudFWFile, 'A', sizeof(response.cloudFWFile) - 1);
+    response.cloudFWFile[sizeof(response.cloudFWFile) - 1] = '\0';
+    snprintf(response.cloudFWLocation, sizeof(response.cloudFWLocation), "%s", "https://mock.example/images");
+    snprintf(response.cloudImmediateRebootFlag, sizeof(response.cloudImmediateRebootFlag), "%s", "false");
+
+    EXPECT_CALL(mock, isUpgradeInProgress()).WillOnce(Return(false));
+    EXPECT_CALL(mock, checkForValidPCIUpgrade(_, _, _, _)).WillOnce(Return(true));
+    EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", LEGACY_ALL_UPGRADE), -1);
+    global_mockexternal_ptr = nullptr;
+}
+
 TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_PDRIPathUsesUpgradeRequest) {
     MockExternal mock;
     global_mockexternal_ptr = &mock;
@@ -582,6 +606,68 @@ TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_PDRIPathUsesUpgradeReques
 
     g_DeviceUtilsMock = &Deviceglobal;
     global_mockexternal_ptr = nullptr;
+}
+
+TEST_F(RdkFwupdateMgrMainFlowTest, PDRISuffixExactFitAndOverflowBoundaries) {
+    MockExternal mock;
+    DeviceUtilsMock deviceMock;
+    auto *previousExternal = global_mockexternal_ptr;
+    auto *previousDevice = g_DeviceUtilsMock;
+    global_mockexternal_ptr = &mock;
+    g_DeviceUtilsMock = &deviceMock;
+    strncpy(device_info.maint_status, "false", sizeof(device_info.maint_status) - 1);
+    strncpy(device_info.difw_path, "/tmp", sizeof(device_info.difw_path) - 1);
+    strncpy(cur_img_detail.cur_img_name, "testModel.bin", sizeof(cur_img_detail.cur_img_name) - 1);
+
+    EXPECT_CALL(mock, isUpgradeInProgress()).WillRepeatedly(Return(false));
+    EXPECT_CALL(mock, checkForValidPCIUpgrade(_, _, _, _)).WillRepeatedly(Return(false));
+    EXPECT_CALL(mock, isPDRIEnable()).WillRepeatedly(Return(true));
+    EXPECT_CALL(deviceMock, filePresentCheck(_)).WillRepeatedly(Return(1));
+    EXPECT_CALL(deviceMock, getDevicePropertyData(_, _, _)).WillRepeatedly(Return(0));
+
+    const std::string prefix = "testModel_PDRI_";
+    ASSERT_LT(prefix.size(), 59u);
+    const std::string exactFit = prefix + std::string(59 - prefix.size(), 'A');
+    size_t requestCount = 0;
+    std::string requestedPath;
+    upgradeRequestTestHandler = [&requestCount, &requestedPath](
+        const RdkUpgradeContext_t *context, void **, int *httpCode) {
+        ++requestCount;
+        requestedPath = static_cast<const char *>(context->dwlloc);
+        *httpCode = HTTP_SUCCESS;
+        return CURL_SUCCESS;
+    };
+
+    XCONFRES accepted = {};
+    snprintf(accepted.cloudFWVersion, sizeof(accepted.cloudFWVersion), "%s", "unrelated-version");
+    snprintf(accepted.cloudFWFile, sizeof(accepted.cloudFWFile), "%s", "unrelated.bin");
+    snprintf(accepted.cloudFWLocation, sizeof(accepted.cloudFWLocation), "%s", "https://mock.example/images");
+    snprintf(accepted.cloudPDRIVersion, sizeof(accepted.cloudPDRIVersion), "%s", exactFit.c_str());
+    snprintf(accepted.cloudImmediateRebootFlag, sizeof(accepted.cloudImmediateRebootFlag), "%s", "false");
+    snprintf(accepted.cloudDelayDownload, sizeof(accepted.cloudDelayDownload), "%s", "0");
+    EXPECT_EQ(checkTriggerUpgrade(&accepted, "testModel", LEGACY_ALL_UPGRADE), 0);
+    EXPECT_EQ(accepted.cloudPDRIVersion, exactFit + ".bin");
+    EXPECT_EQ(requestedPath, "/tmp/" + exactFit + ".bin");
+    ASSERT_EQ(requestCount, 1u);
+
+    for (size_t nameLength = 60; nameLength <= 63; ++nameLength) {
+        SCOPED_TRACE(nameLength);
+        const std::string original = prefix + std::string(nameLength - prefix.size(), 'B');
+        XCONFRES rejected = {};
+        snprintf(rejected.cloudFWVersion, sizeof(rejected.cloudFWVersion), "%s", "unrelated-version");
+        snprintf(rejected.cloudFWFile, sizeof(rejected.cloudFWFile), "%s", "unrelated.bin");
+        snprintf(rejected.cloudFWLocation, sizeof(rejected.cloudFWLocation), "%s", "https://mock.example/images");
+        snprintf(rejected.cloudPDRIVersion, sizeof(rejected.cloudPDRIVersion), "%s", original.c_str());
+        snprintf(rejected.cloudImmediateRebootFlag, sizeof(rejected.cloudImmediateRebootFlag), "%s", "false");
+        snprintf(rejected.cloudDelayDownload, sizeof(rejected.cloudDelayDownload), "%s", "0");
+        EXPECT_EQ(checkTriggerUpgrade(&rejected, "testModel", LEGACY_ALL_UPGRADE), -1);
+        EXPECT_STREQ(rejected.cloudPDRIVersion, original.c_str());
+        EXPECT_EQ(requestCount, 1u);
+    }
+
+    upgradeRequestTestHandler = nullptr;
+    global_mockexternal_ptr = previousExternal;
+    g_DeviceUtilsMock = previousDevice;
 }
 
 TEST_F(RdkFwupdateMgrMainFlowTest, CheckTriggerUpgrade_OptoutIgnoreUpdate_Exits) {
@@ -1161,6 +1247,91 @@ TEST_F(RdkFwupdateMgrMainFlowTest, PeripheralFirmwareDownload_Success_WritesDown
 
     EXPECT_EQ(result, 0);
     EXPECT_TRUE(FileExists(TEST_DOWNLOADED_PERIPHERAL_VERS));
+    EXPECT_EQ(ReadFileContent(TEST_DOWNLOADED_PERIPHERAL_VERS), "XR11-20_firmware_1.1.4.1.tgz");
+}
+
+TEST_F(RdkFwupdateMgrMainFlowTest, XconfUnsafeFilenameRejectedBeforeUpgrade) {
+    NiceMock<MockExternal> mock;
+    MockExternal* previousMock = global_mockexternal_ptr;
+    global_mockexternal_ptr = &mock;
+    EXPECT_CALL(mock, isUpgradeInProgress()).Times(0);
+    XCONFRES response = {};
+    snprintf(response.cloudFWFile, sizeof(response.cloudFWFile), "%s", "../ABCD_bad.bin");
+    EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", LEGACY_ALL_UPGRADE), -1);
+    snprintf(response.cloudFWFile, sizeof(response.cloudFWFile), "%s", "ABCD_good.bin");
+    snprintf(response.cloudPDRIVersion, sizeof(response.cloudPDRIVersion), "%s", "../ABCD_PDRI_bad");
+    EXPECT_EQ(checkTriggerUpgrade(&response, "ABCD", LEGACY_ALL_UPGRADE), -1);
+    global_mockexternal_ptr = previousMock;
+}
+
+TEST_F(RdkFwupdateMgrMainFlowTest, AppendDownloadedVersion_ExactFitAndRejectsOverflow) {
+    char buffer[12] = {};
+    size_t length = 0;
+
+    ASSERT_TRUE(appendDownloadedVersion(buffer, sizeof(buffer), &length, "a"));
+    EXPECT_EQ(length, 5u);
+    EXPECT_STREQ(buffer, "a.tgz");
+
+    ASSERT_TRUE(appendDownloadedVersion(buffer, sizeof(buffer), &length, "b"));
+    EXPECT_EQ(length, 11u);
+    EXPECT_STREQ(buffer, "a.tgz,b.tgz");
+
+    EXPECT_FALSE(appendDownloadedVersion(buffer, sizeof(buffer), &length, "c"));
+    EXPECT_EQ(length, 11u);
+    EXPECT_STREQ(buffer, "a.tgz,b.tgz");
+
+    char firstTooSmall[5] = {};
+    size_t firstLength = 0;
+    EXPECT_FALSE(appendDownloadedVersion(firstTooSmall, sizeof(firstTooSmall), &firstLength, "a"));
+    EXPECT_EQ(firstLength, 0u);
+    EXPECT_STREQ(firstTooSmall, "");
+
+    char secondTooSmall[11] = "a.tgz";
+    size_t secondLength = 5;
+    EXPECT_FALSE(appendDownloadedVersion(secondTooSmall, sizeof(secondTooSmall), &secondLength, "b"));
+    EXPECT_EQ(secondLength, 5u);
+    EXPECT_STREQ(secondTooSmall, "a.tgz");
+}
+
+class PeripheralFirmwareDaemonRollbackTest : public RdkFwupdateMgrMainFlowTest,
+                                             public WithParamInterface<std::pair<int, int>> {};
+
+TEST_P(PeripheralFirmwareDaemonRollbackTest, PersistsOnlySuccessfulDownloads) {
+    char cloudBaseUrl[] = "https://cloud.example.com/firmwares";
+    char peripheralList[] = "QRA_firmware_1,QRB_firmware_2,QRC_firmware_3";
+    std::vector<std::string> requestedUrls;
+    const std::pair<int, int> failure = GetParam();
+    TestFileCreate(TEST_DOWNLOADED_PERIPHERAL_VERS, "previous_firmware.tgz");
+
+    upgradeRequestTestHandler = [&requestedUrls, failure](const RdkUpgradeContext_t* context,
+                                                        void**, int* httpCode) {
+        requestedUrls.push_back(context->artifactLocationUrl);
+        const bool middleDownload = requestedUrls.size() == 2;
+        *httpCode = middleDownload ? failure.second : HTTP_SUCCESS;
+        return middleDownload ? failure.first : CURL_SUCCESS;
+    };
+
+    EXPECT_EQ(peripheral_firmware_dndl(cloudBaseUrl, peripheralList), -1);
+    const std::vector<std::string> expectedUrls = {
+        "https://cloud.example.com/firmwares/QRA_firmware_1.tgz",
+        "https://cloud.example.com/firmwares/QRB_firmware_2.tgz",
+        "https://cloud.example.com/firmwares/QRC_firmware_3.tgz"
+    };
+    EXPECT_EQ(requestedUrls, expectedUrls);
+    EXPECT_TRUE(FileExists(TEST_DOWNLOADED_PERIPHERAL_VERS));
+    EXPECT_EQ(ReadFileContent(TEST_DOWNLOADED_PERIPHERAL_VERS),
+              "previous_firmware.tgz,QRA_firmware_1.tgz,QRC_firmware_3.tgz");
+}
+
+INSTANTIATE_TEST_SUITE_P(DownloadFailures, PeripheralFirmwareDaemonRollbackTest,
+    Values(std::make_pair(static_cast<int>(RDKV_UPGRADE_ERROR_STATE_RED), HTTP_SUCCESS),
+           std::make_pair(CURL_LOW_BANDWIDTH, HTTP_SUCCESS),
+           std::make_pair(CURL_SUCCESS, HTTP_PAGE_NOT_FOUND)));
+
+TEST_F(RdkFwupdateMgrMainFlowTest, PeripheralUnsafePathSkippedBeforeValidDownload) {
+    char url[] = "https://mock.example.com";
+    char tokens[] = "../XR11_firmware_1,XR11-20_firmware_1.1.4.1";
+    EXPECT_EQ(peripheral_firmware_dndl(url, tokens), -1);
     EXPECT_EQ(ReadFileContent(TEST_DOWNLOADED_PERIPHERAL_VERS), "XR11-20_firmware_1.1.4.1.tgz");
 }
 
