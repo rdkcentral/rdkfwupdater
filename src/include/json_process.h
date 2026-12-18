@@ -24,6 +24,7 @@
 #include "common_device_api.h"
 #endif
 #define CLD_URL_MAX_LEN 512
+#define XCONF_REQUEST_BUILD_FAILED ((size_t)-1)
 
 typedef struct xconf_response {
 	char cloudFWFile[128];
@@ -38,6 +39,9 @@ typedef struct xconf_response {
 	char dlAppBundle[64];
 	char cloudPDRIVersion[64];
     char rdmCatalogueVersion[512];
+    char firmwareUrl[CLD_URL_MAX_LEN];
+    char remCtrlUrl[CLD_URL_MAX_LEN];
+    char pdriUrl[CLD_URL_MAX_LEN];
 } XCONFRES;
 
 int processJsonResponse(XCONFRES *response, const char *myfwversion, const char *model, const char *maint);

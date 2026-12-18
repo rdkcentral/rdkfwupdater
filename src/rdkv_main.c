@@ -236,6 +236,10 @@ int initialize(void) {
     DownloadData DwnLoc;
     int ret = -1;
     char post_data[] = "{\"jsonrpc\":\"2.0\",\"id\":\"3\",\"method\":\"org.rdk.MaintenanceManager.1.getMaintenanceMode\",\"params\":{}}";
+#if defined(IARM_ENABLED)
+    char mfr_model[sizeof(device_info.model)] = {0};
+    size_t mfr_model_len = 0;
+#endif
 
 #ifdef T2_EVENT_ENABLED
     t2_init("rdkfwupgrader");
@@ -264,6 +268,15 @@ int initialize(void) {
         return ret;
     }
     init_event_handler();
+#if defined(IARM_ENABLED)
+    mfr_model_len = GetModelNameUsingMFR(mfr_model, sizeof(mfr_model));
+    if (mfr_model_len > 0) {
+        snprintf(device_info.model, sizeof(device_info.model), "%s", mfr_model);
+        SWLOG_INFO("initialize: Using model name retrieved from MFR: %s\n", device_info.model);
+    } else {
+        SWLOG_ERROR("initialize: MFR model retrieval failed; retaining legacy model: %s\n", device_info.model);
+    }
+#endif
     if (0 == (strncmp(device_info.maint_status, "true", 4))) {
         DwnLoc.pvOut = NULL;
         DwnLoc.datasize = 0;
@@ -405,6 +418,12 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
 
             while( pFW != NULL )
             {
+                if (!isFirmwareFilenameValid(pFW)) {
+                    SWLOG_ERROR("%s: rejected unsafe peripheral filename\n", __FUNCTION__);
+                    iRet = -1;
+                    pFW = strtok_r(NULL, ",", &pSavedFW);
+                    continue;
+                }
                 bTriggerDL = true;
 
                 SWLOG_INFO( "%s: pFW = %s\n", __FUNCTION__, pFW );
@@ -469,8 +488,22 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
                 }
                 if( bTriggerDL == true )
                 {
-                    snprintf( cSourceURL, sizeof(cSourceURL), "%s/%s.tgz", pCloudFWLocation, pFW );
-                    snprintf( cDLStoreLoc, sizeof(cDLStoreLoc), "%s/%s.tgz",  device_info.difw_path, pFW );         // where on the device the file downloads to
+                    int urlLength = snprintf(cSourceURL, sizeof(cSourceURL), "%s/%s.tgz", pCloudFWLocation, pFW);
+                    int pathLength = snprintf(cDLStoreLoc, sizeof(cDLStoreLoc), "%s/%s.tgz", device_info.difw_path, pFW);
+                    if (urlLength < 0 || (size_t)urlLength >= sizeof(cSourceURL) ||
+                        pathLength < 0 || (size_t)pathLength >= sizeof(cDLStoreLoc)) {
+                        SWLOG_ERROR("%s: peripheral destination or URL exceeds capacity\n", __FUNCTION__);
+                        iRet = -1;
+                        pFW = strtok_r(NULL, ",", &pSavedFW);
+                        continue;
+                    }
+                    size_t previousDownloadedLen = szRunningLen;
+                    if (!appendDownloadedVersion(pDownloadedVers, DOWNLOADED_VERS_SIZE, &szRunningLen, pFW))
+                    {
+                        SWLOG_ERROR("%s: Peripheral download list exceeds %zu bytes\n", __FUNCTION__, (size_t)DOWNLOADED_VERS_SIZE);
+                        iRet = -1;
+                        break;
+                    }
 
                     SWLOG_INFO( "%s: firmware filename with path = %s\n", __FUNCTION__,  cDLStoreLoc );
                     if( filePresentCheck( cDLStoreLoc ) != 0 )
@@ -498,16 +531,24 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
                     peripheral_context.rfc_list = &rfc_list;
 
                     iCurlCode = rdkv_upgrade_request(&peripheral_context, &curl, &http_code);
-                    if( iCurlCode == 0 && http_code == 200 )
-                    {
-                        if( szRunningLen )
-                        {
-                            snprintf( pDownloadedVers + szRunningLen, DOWNLOADED_VERS_SIZE - szRunningLen, "," );
-                            ++szRunningLen;
+                    
+                    // Handle library-specific errors (negative values)
+                    if (iCurlCode < 0) {
+                        SWLOG_ERROR("%s: Peripheral upgrade failed with library error: %s (code: %d)\n",
+                                   __FUNCTION__, rdkv_upgrade_strerror(iCurlCode), iCurlCode);
+                        
+                        // CLI binary can exit on fatal library errors
+                        if (iCurlCode == RDKV_UPGRADE_ERROR_THROTTLE_ZERO || 
+                            iCurlCode == RDKV_UPGRADE_ERROR_FORCE_EXIT) {
+                            SWLOG_INFO("%s: Fatal library error, exiting process\n", __FUNCTION__);
+                            uninitialize(INITIAL_VALIDATION_SUCCESS);
+                            exit(1);
                         }
-                        szRunningLen += snprintf( pDownloadedVers + szRunningLen,
-                                                   DOWNLOADED_VERS_SIZE - szRunningLen, "%s.tgz", pFW );
-
+                        iRet = -1;
+                        pDownloadedVers[previousDownloadedLen] = '\0';
+                        szRunningLen = previousDownloadedLen;
+                    } else if( iCurlCode == 0 && http_code == 200 )
+                    {
                         snprintf( cTmpPrevVerBuf, sizeof(cTmpPrevVerBuf), "%s.tgz is successful", pFW );      // reuse buf
                         t2ValNotify( "xr_fwdnld_split", cTmpPrevVerBuf );
                     }
@@ -516,6 +557,8 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
                         iRet = -1;
                         SWLOG_ERROR( "%s: Peripheral download failed with curl return = %d, http_code = %d\n",
                                      __FUNCTION__, iCurlCode, http_code );
+                        pDownloadedVers[previousDownloadedLen] = '\0';
+                        szRunningLen = previousDownloadedLen;
                     }
                 }
 
@@ -526,6 +569,9 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
             {
                 if( (fp=fopen( DOWNLOADED_PERIPHERAL_VERSION, "a")) != NULL )
                 {
+                    if (pPrevDlVers != NULL && *pPrevDlVers) {
+                        fputc(',', fp);
+                    }
                     fprintf( fp, "%s", pDownloadedVers );
                     fclose( fp );
                 }
@@ -549,7 +595,41 @@ int peripheral_firmware_dndl( char *pCloudFWLocation, char *pPeripheralFirmwares
     return iRet;
 }
 
-int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
+/* Format Direct CDN artifact paths without allowing partial, truncated values. */
+int buildDirectCdnArtifactPaths(const char *artifact_url, const char *directory,
+                                const char *artifact_file, const char *suffix,
+                                char *url_buffer, size_t url_buffer_size,
+                                char *path_buffer, size_t path_buffer_size)
+{
+    int url_length;
+    int path_length;
+    /* downloadFile() copies the path into FileDwnl_t.pathname, which is smaller than the caller's buffer. */
+    size_t path_capacity = path_buffer_size < DWNL_PATH_FILE_LEN ? path_buffer_size : DWNL_PATH_FILE_LEN;
+
+    if (url_buffer != NULL && url_buffer_size > 0) {
+        url_buffer[0] = '\0';
+    }
+    if (path_buffer != NULL && path_buffer_size > 0) {
+        path_buffer[0] = '\0';
+    }
+    if (artifact_url == NULL || artifact_url[0] == '\0' || directory == NULL || directory[0] == '\0' ||
+        artifact_file == NULL || artifact_file[0] == '\0' || suffix == NULL ||
+        url_buffer == NULL || url_buffer_size == 0 || path_buffer == NULL || path_buffer_size == 0) {
+        return -1;
+    }
+
+    url_length = snprintf(url_buffer, url_buffer_size, "%s", artifact_url);
+    path_length = snprintf(path_buffer, path_buffer_size, "%s/%s%s", directory, artifact_file, suffix);
+    if (url_length < 0 || (size_t)url_length >= url_buffer_size ||
+        path_length < 0 || (size_t)path_length >= path_capacity) {
+        url_buffer[0] = '\0';
+        path_buffer[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
+
+int checkTriggerUpgrade(XCONFRES *pResponse, const char *model, int upgrade_type)
 {
     int http_code;
     int upgrade_status = -1;
@@ -558,17 +638,23 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
     int pdri_curl_code = -1;
     int peripheral_curl_code = -1;
     char imageHTTPURL[URL_MAX_LEN1];
-    char dwlpath_filename[DWNL_PATH_FILE_LEN1];
+    char dwlpath_filename[MAX_BUFF_SIZE];
     FILE *fp = NULL;
     int optout = -1;
+    int pathLength;
 
     imageHTTPURL[0] = 0;
     dwlpath_filename[0] = 0;
-    if (model == NULL) {
+    if (model == NULL || pResponse == NULL) {
         SWLOG_ERROR("%s : Parameter is NULL\n", __FUNCTION__);
         return upgrade_status;
     }
-    if (true == isUpgradeInProgress()) {
+    if ((pResponse->cloudFWFile[0] && !isFirmwareFilenameValid(pResponse->cloudFWFile)) ||
+        (pResponse->cloudPDRIVersion[0] && !isFirmwareFilenameValid(pResponse->cloudPDRIVersion))) {
+        SWLOG_ERROR("%s: rejected unsafe firmware filename\n", __FUNCTION__);
+        return -1;
+    }
+     if (true == isUpgradeInProgress()) {
         SWLOG_ERROR("Exiting from DEVICE INITIATED HTTP CDL\nAnother upgrade is in progress\n");
         if (!(strncmp(device_info.maint_status, "true", 4))) {
             eventManager("MaintenanceMGR", MAINT_FWDOWNLOAD_ERROR);
@@ -576,6 +662,114 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
         uninitialize(INITIAL_VALIDATION_SUCCESS);
         exit(1);
     }
+    /* Per-artifact mode (Direct CDN): handle a single artifact type */
+    if (upgrade_type != LEGACY_ALL_UPGRADE) {
+        const char *artifact_url = NULL;
+        const char *artifact_file = NULL;
+        int artifact_upgrade_type = upgrade_type;
+
+        /* Propagate reboot/delay flags from XConf response (mirrors legacy branch) */
+        snprintf(immed_reboot_flag, sizeof(immed_reboot_flag), "%s", pResponse->cloudImmediateRebootFlag);
+        delay_dwnl = atoi(pResponse->cloudDelayDownload);
+        SWLOG_INFO("%s: reboot_flag=%s delay_dwnl=%d\n", __FUNCTION__, immed_reboot_flag, delay_dwnl);
+
+        switch (upgrade_type) {
+            case PCI_UPGRADE:
+                artifact_url = pResponse->firmwareUrl;
+                artifact_file = pResponse->cloudFWFile;
+                break;
+            case PDRI_UPGRADE:
+                artifact_url = pResponse->pdriUrl;
+                artifact_file = pResponse->cloudPDRIVersion;
+                break;
+            case PERIPHERAL_UPGRADE:
+                artifact_url = pResponse->remCtrlUrl;
+                artifact_file = pResponse->peripheralFirmwares;
+                break;
+            default:
+                SWLOG_ERROR("%s: Unknown upgrade_type %d\n", __FUNCTION__, upgrade_type);
+                return -1;
+        }
+
+        if (artifact_url == NULL || artifact_url[0] == '\0') {
+            SWLOG_INFO("%s: No URL for upgrade_type %d, skipping\n", __FUNCTION__, upgrade_type);
+            return 0;
+        }
+        if (artifact_file == NULL || artifact_file[0] == '\0') {
+            SWLOG_INFO("%s: No file for upgrade_type %d, skipping\n", __FUNCTION__, upgrade_type);
+            return 0;
+        }
+
+        if (!isFirmwareFilenameValid(artifact_file)) {
+            SWLOG_ERROR("%s: rejected unsafe artifact filename\n", __FUNCTION__);
+            return -1;
+        }
+
+        /* Keep the established PDRI suffix rule, but reject partial URL/path strings. */
+        const char *path_suffix = "";
+        if (upgrade_type == PDRI_UPGRADE && strstr(artifact_file, ".bin") == NULL) {
+            path_suffix = ".bin";
+        }
+        if (buildDirectCdnArtifactPaths(artifact_url, device_info.difw_path, artifact_file, path_suffix,
+                                        imageHTTPURL, sizeof(imageHTTPURL),
+                                        dwlpath_filename, sizeof(dwlpath_filename)) != 0) {
+            SWLOG_ERROR("%s: Direct CDN URL or destination path is invalid or too long\n", __FUNCTION__);
+            return -1;
+        }
+
+        RdkUpgradeContext_t artifact_ctx = {0};
+        artifact_ctx.upgrade_type = artifact_upgrade_type;
+        artifact_ctx.server_type = HTTP_SSR_DIRECT;
+        artifact_ctx.artifactLocationUrl = imageHTTPURL;
+        artifact_ctx.dwlloc = dwlpath_filename;
+        artifact_ctx.pPostFields = NULL;
+        artifact_ctx.immed_reboot_flag = immed_reboot_flag;
+        artifact_ctx.delay_dwnl = delay_dwnl;
+        artifact_ctx.lastrun = lastrun;
+        artifact_ctx.disableStatsUpdate = disableStatsUpdate;
+        artifact_ctx.device_info = &device_info;
+        artifact_ctx.force_exit = &force_exit;
+        artifact_ctx.trigger_type = trigger_type;
+        artifact_ctx.rfc_list = &rfc_list;
+        artifact_ctx.direct_cdn = true;
+
+        int curl_ret = rdkv_upgrade_request(&artifact_ctx, &curl, &http_code);
+
+        if (curl_ret == 0 && (http_code == HTTP_SUCCESS || http_code == HTTP_CHUNK_SUCCESS)) {
+            SWLOG_INFO("%s: upgrade_type %d succeeded (http %d)\n", __FUNCTION__, upgrade_type, http_code);
+            return 0;
+        }
+        /* rdkv_upgrade_request returns 100 when the PDRI image is already current; a no-op, not a failure */
+        if (curl_ret == 100 && upgrade_type == PDRI_UPGRADE) {
+            SWLOG_INFO("%s: PDRI already up to date, no upgrade required\n", __FUNCTION__);
+            return 0;
+        }
+        /* Transient curl-level failures → retryable */
+        if (curl_ret == CURL_COULDNT_RESOLVE_HOST || curl_ret == CURL_CONNECTIVITY_ISSUE ||
+            curl_ret == CURLTIMEOUT || curl_ret == CURL_LOW_BANDWIDTH ||
+            curl_ret == CURL_RECV_ERROR) {
+            SWLOG_WARN("%s: upgrade_type %d transient curl error %d, retryable\n",
+                       __FUNCTION__, upgrade_type, curl_ret);
+            return DIRECT_CDN_RETRY_ERR;
+        }
+        /* Transient HTTP-level failures → retryable (server-side temporary errors) */
+        if (curl_ret == 0 && (http_code == 502 || http_code == 503)) {
+            SWLOG_WARN("%s: upgrade_type %d transient HTTP %d, retryable\n",
+                       __FUNCTION__, upgrade_type, http_code);
+            return DIRECT_CDN_RETRY_ERR;
+        }
+        /* HTTP 403 → retryable (token expiry, requires fresh XConf query for new URL) */
+        if (curl_ret == 0 && http_code == 403) {
+            SWLOG_WARN("%s: upgrade_type %d HTTP 403 (token expired), retryable\n",__FUNCTION__, upgrade_type);
+            return DIRECT_CDN_RETRY_ERR;
+        }
+        /* Permanent failure (HTTP 404, validation errors, etc.) */
+        SWLOG_ERROR("%s: upgrade_type %d permanent failure curl=%d http=%d\n",
+                    __FUNCTION__, upgrade_type, curl_ret, http_code);
+        return -1;
+    }
+
+    /* Legacy mode (upgrade_type == -1): existing behavior unchanged */
     if ((strstr(pResponse->cloudFWVersion, model)) == NULL) {
         SWLOG_INFO("cloudFWVersion is empty. Do Nothing\n");
         eventManager(FW_STATE_EVENT, FW_STATE_FAILED);
@@ -608,14 +802,24 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
                 }
 	        }
     	}
-        snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s",
+                              device_info.difw_path, pResponse->cloudFWFile);
+        if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+            SWLOG_ERROR("%s: PCI destination exceeds downloader pathname capacity\n", __FUNCTION__);
+            return -1;
+        }
+        int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                 pResponse->cloudFWLocation, pResponse->cloudFWFile);
+        if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+            SWLOG_ERROR("%s: PCI download URL is too long\n", __FUNCTION__);
+            return -1;
+        }
         SWLOG_INFO("imageHTTPURL=%s\n", imageHTTPURL);
         fp = fopen(DWNL_URL_VALUE, "w");
         if (fp != NULL) {
             fprintf(fp, "%s\n", imageHTTPURL);
             fclose(fp);
         }
-	snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudFWFile);
 	SWLOG_INFO("DWNL path with img name=%s\n", dwlpath_filename);
 	eraseFolderExceParamFile(device_info.difw_path, pResponse->cloudFWFile, pResponse->cloudPDRIVersion,device_info.model);
 	
@@ -637,6 +841,24 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
         pci_context.rfc_list = &rfc_list;
 
         pci_curl_code = rdkv_upgrade_request(&pci_context, &curl, &http_code);
+        
+        // Handle library-specific errors (negative values)
+        if (pci_curl_code < 0) {
+            SWLOG_ERROR("%s: PCI upgrade failed with library error: %s (code: %d)\n",
+                       __FUNCTION__, rdkv_upgrade_strerror(pci_curl_code), pci_curl_code);
+            
+            // CLI binary can exit on fatal library errors
+            if (pci_curl_code == RDKV_UPGRADE_ERROR_THROTTLE_ZERO || 
+                pci_curl_code == RDKV_UPGRADE_ERROR_FORCE_EXIT) {
+                SWLOG_INFO("%s: Fatal library error, exiting process\n", __FUNCTION__);
+                uninitialize(INITIAL_VALIDATION_SUCCESS);
+                exit(1);
+            }
+            if (pci_curl_code == RDKV_UPGRADE_ERROR_STATE_RED) {
+                upgrade_status = RDKV_UPGRADE_ERROR_STATE_RED;
+                return upgrade_status;
+            }
+        }
     } else {
         SWLOG_INFO("checkForValidPCIUpgrade return false\n");
         pci_curl_code = 0;
@@ -649,12 +871,25 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
             SWLOG_INFO("cloudImmediateRebootFlag is %s. Starting PDRI upgrade check ... \n", pResponse->cloudImmediateRebootFlag);
             if ((strstr(pResponse->cloudPDRIVersion, ".bin")) == NULL) {
                 optout = strnlen( pResponse->cloudPDRIVersion, sizeof(pResponse->cloudPDRIVersion) );   // reuse variable
+                if ((size_t)optout + sizeof(".bin") > sizeof(pResponse->cloudPDRIVersion)) {
+                    SWLOG_ERROR("%s: PDRI filename cannot fit .bin suffix\n", __FUNCTION__);
+                    return -1;
+                }
                 snprintf( pResponse->cloudPDRIVersion + optout, sizeof(pResponse->cloudPDRIVersion) - optout, ".bin" ); // prevent buffer overflow
                 SWLOG_INFO("Added .bin in pdri image=%s\n", pResponse->cloudPDRIVersion);
             }
-            snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s", pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
+            pathLength = snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudPDRIVersion);
+            if (pathLength < 0 || (size_t)pathLength >= DOWNLOAD_PATHNAME_CAPACITY) {
+                SWLOG_ERROR("%s: PDRI destination exceeds downloader pathname capacity\n", __FUNCTION__);
+                return -1;
+            }
+            int urlLength = snprintf(imageHTTPURL, sizeof(imageHTTPURL), "%s/%s",
+                                     pResponse->cloudFWLocation, pResponse->cloudPDRIVersion);
+            if (urlLength < 0 || (size_t)urlLength >= sizeof(imageHTTPURL)) {
+                SWLOG_ERROR("%s: PDRI download URL is too long\n", __FUNCTION__);
+                return -1;
+            }
             SWLOG_INFO("pdri imageHTTPURL=%s\n", imageHTTPURL);
-            snprintf(dwlpath_filename, sizeof(dwlpath_filename), "%s/%s", device_info.difw_path, pResponse->cloudPDRIVersion);
             SWLOG_INFO("pdri DWNL path with img name=%s\n", dwlpath_filename);
             if (true == valid_pci_status && pci_curl_code == 0) {
                 SWLOG_INFO("Adding a sleep of 30secs to avoid the PCI PDRI race condition during flashing\n");
@@ -679,6 +914,25 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
             pdri_context.rfc_list = &rfc_list;
 
             pdri_curl_code = rdkv_upgrade_request(&pdri_context, &curl, &http_code);
+            
+            // Handle library-specific errors (negative values)
+            if (pdri_curl_code < 0) {
+                SWLOG_ERROR("%s: PDRI upgrade failed with library error: %s (code: %d)\n",
+                           __FUNCTION__, rdkv_upgrade_strerror(pdri_curl_code), pdri_curl_code);
+                
+                // CLI binary can exit on fatal library errors
+                if (pdri_curl_code == RDKV_UPGRADE_ERROR_THROTTLE_ZERO || 
+                    pdri_curl_code == RDKV_UPGRADE_ERROR_FORCE_EXIT) {
+                    SWLOG_INFO("%s: Fatal library error, exiting process\n", __FUNCTION__);
+                    uninitialize(INITIAL_VALIDATION_SUCCESS);
+                    exit(1);
+                }
+                if (pdri_curl_code == RDKV_UPGRADE_ERROR_STATE_RED) {
+                    upgrade_status = RDKV_UPGRADE_ERROR_STATE_RED;
+                    return upgrade_status;
+                }
+            }
+            
             snprintf(disableStatsUpdate, sizeof(disableStatsUpdate), "%s","no");
             if (pdri_curl_code == 100) {
                 pdri_curl_code = 0;
@@ -689,11 +943,17 @@ int checkTriggerUpgrade(XCONFRES *pResponse, const char *model)
         pdri_curl_code = 0;
     }
     if ((0 == (filePresentCheck("/etc/os-release"))) && (*pResponse->peripheralFirmwares != 0)) {
-        strncat(pResponse->peripheralFirmwares, ",", sizeof(pResponse->peripheralFirmwares) - 1);
-        pResponse->peripheralFirmwares[sizeof(pResponse->peripheralFirmwares) - 1] = '\0';
-	SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n", pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
-        peripheral_curl_code = peripheral_firmware_dndl( pResponse->cloudFWLocation, pResponse->peripheralFirmwares );
-        SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        if (!appendPeripheralListDelimiter(pResponse->peripheralFirmwares,
+                                           sizeof(pResponse->peripheralFirmwares))) {
+            SWLOG_ERROR("%s: peripheral firmware list has no room for delimiter; skipping\n", __FUNCTION__);
+            peripheral_curl_code = -1;
+        } else {
+            SWLOG_INFO("Triggering Peripheral Download cloudFWLocation: %s\nperipheralFirmwares: %s\n",
+                       pResponse->cloudFWLocation, pResponse->peripheralFirmwares);
+            peripheral_curl_code = peripheral_firmware_dndl(pResponse->cloudFWLocation,
+                                                             pResponse->peripheralFirmwares);
+            SWLOG_INFO("After Trigger Peripheral Download status=%d\n", peripheral_curl_code);
+        }
     } else {
         SWLOG_INFO("Skipping Peripheral Download\n");
     }
@@ -723,9 +983,7 @@ int startFactoryProtectService(void)
     *jsondata = 0;
     RunCommand( eWpeFrameworkSecurityUtility, NULL, jsondata, sizeof(jsondata) );
     
-    SWLOG_INFO("token jsondata=%s\n", jsondata);
     getJRPCTokenData(token, jsondata, sizeof(token));
-    SWLOG_INFO("token after parse=%s\n", token);
     req_data.pHeaderData = header;
     req_data.pDlHeaderData = NULL;
     snprintf(token_header, sizeof(token_header), "Authorization: Bearer %s", token);
@@ -734,7 +992,6 @@ int startFactoryProtectService(void)
     snprintf(req_data.url, sizeof(req_data.url), "%s", url);
     SWLOG_INFO("%s: url=%s\n", __FUNCTION__, req_data.url);
     SWLOG_INFO("%s: header=%s\n", __FUNCTION__, req_data.pHeaderData);
-    SWLOG_INFO("%s: token_header=%s\n", __FUNCTION__, token_header);
     Curl_req = doCurlInit();
     if (Curl_req != NULL) {
         curl_ret_code = doCurlPutRequest(Curl_req, &req_data, token_header, &httpCode );
@@ -784,6 +1041,15 @@ static int MakeXconfComms( XCONFRES *pResponse, int server_type, int *pHttp_code
                 {
                     len = createJsonString( pJSONStr, JSON_STR_LEN );
 
+                    if (len == XCONF_REQUEST_BUILD_FAILED || len >= JSON_STR_LEN) {
+                        SWLOG_ERROR("MakeXconfComms: failed to construct XConf request\n");
+                        eventManager(FW_STATE_EVENT, FW_STATE_FAILED);
+                        free(pServURL);
+                        free(pJSONStr);
+                        free(DwnLoc.pvOut);
+                        return ret;
+                    }
+
                     //context structure for XCONF upgrade request
                     RdkUpgradeContext_t xconf_context = {0};
                     xconf_context.upgrade_type = XCONF_UPGRADE;
@@ -801,7 +1067,21 @@ static int MakeXconfComms( XCONFRES *pResponse, int server_type, int *pHttp_code
                     xconf_context.rfc_list = &rfc_list;
 
                     ret = rdkv_upgrade_request(&xconf_context, &curl, pHttp_code);
-                    if( ret == 0 && *pHttp_code == 200 && DwnLoc.pvOut != NULL )
+                    
+                    // Handle library-specific errors (negative values)
+                    if (ret < 0) {
+                        SWLOG_ERROR("%s: XCONF upgrade failed with library error: %s (code: %d)\n",
+                                   __FUNCTION__, rdkv_upgrade_strerror(ret), ret);
+                        
+                        // CLI binary can exit on fatal library errors
+                        if (ret == RDKV_UPGRADE_ERROR_THROTTLE_ZERO || 
+                            ret == RDKV_UPGRADE_ERROR_FORCE_EXIT) {
+                            SWLOG_INFO("%s: Fatal library error, exiting process\n", __FUNCTION__);
+                            uninitialize(INITIAL_VALIDATION_SUCCESS);
+                            exit(1);
+                        }
+                        // For non-fatal errors, ret is already < 0, will be handled by existing error logic
+                    } else if( ret == 0 && *pHttp_code == 200 && DwnLoc.pvOut != NULL )
                     {
                         SWLOG_INFO( "MakeXconfComms: Calling getXconfRespData with input = %s\n", (char *)DwnLoc.pvOut );
                         ret = getXconfRespData( pResponse, (char *)DwnLoc.pvOut );
@@ -809,6 +1089,10 @@ static int MakeXconfComms( XCONFRES *pResponse, int server_type, int *pHttp_code
                         if( (filePresentCheck( RED_STATE_REBOOT ) == RDK_API_SUCCESS) ) {
                              SWLOG_INFO("%s : RED Recovery completed\n", __FUNCTION__);
                              eventManager(RED_STATE_EVENT, RED_RECOVERY_COMPLETED);
+			     int rfc_ret = write_RFCProperty("REDRECV", RFC_RED_RECV, "COMPLETED", RFC_STRING);
+			     if (rfc_ret == WRITE_RFC_FAILURE) {
+				     SWLOG_ERROR("write_RFCProperty() return failed Status %d\n", rfc_ret);
+			     }
                              unlink(RED_STATE_REBOOT);
                         }
                     }
@@ -981,6 +1265,28 @@ int initialValidation(void)
     return status;
 }
 
+int processLegacyXconfResponse(XCONFRES *response, int *json_result)
+{
+    /* A rejected XConf response must reach main as a nonzero CLI status;
+     * otherwise callers cannot distinguish rejection from a successful no-op. */
+    *json_result = processJsonResponse(response, cur_img_detail.cur_img_name,
+                                      device_info.model, device_info.maint_status);
+    SWLOG_INFO("processJsonResponse returned %d\n", *json_result);
+    if (*json_result != 0) {
+        SWLOG_ERROR("Invalid JSON Response.\n");
+        return -1;
+    }
+    if (strncmp(response->cloudProto, "tftp", 4) == 0) {
+        proto = 0;
+        SWLOG_INFO("tftp protocol support not present.\n");
+        return 0;
+    }
+    if (proto != 1) {
+        return 0;
+    }
+    return checkTriggerUpgrade(response, device_info.model, LEGACY_ALL_UPGRADE);
+}
+
 #ifndef GTEST_ENABLE
 
 int main(int argc, char *argv[]) {
@@ -1030,11 +1336,11 @@ int main(int argc, char *argv[]) {
     *response.dlAppBundle = 0;
     *response.cloudPDRIVersion = 0;
     SWLOG_INFO("Starting c method rdkvfwupgrader\n");
-    t2CountNotify("SYST_INFO_C_CDL", 1);
     
     snprintf(disableStatsUpdate, sizeof(disableStatsUpdate), "%s","no");
 
     ret = initialize();
+    t2CountNotify("SYST_INFO_C_CDL", 1);
     if (1 != ret) {
         SWLOG_ERROR( "initialize(): Fail:%d\n", ret);
         log_exit();
@@ -1087,37 +1393,43 @@ int main(int argc, char *argv[]) {
         eventManager(FW_STATE_EVENT, FW_STATE_UNINITIALIZED);
 	if( isInStateRed() ) {
           eventManager(RED_STATE_EVENT, RED_RECOVERY_STARTED);
+	  int rfc_ret = write_RFCProperty("REDRECV", RFC_RED_RECV, "STARTED", RFC_STRING);
+	  if (rfc_ret == WRITE_RFC_FAILURE) {
+		  SWLOG_ERROR("write_RFCProperty() return failed Status %d\n", rfc_ret);
+	  }
         }
 	eventManager(FW_STATE_EVENT, FW_STATE_REQUESTING);
-        ret_curl_code = MakeXconfComms( &response, server_type, &http_code );
 
-        SWLOG_INFO("XCONF Download completed with curl code:%d\n", ret_curl_code);
-        if( ret_curl_code == 0 && http_code == 200)
-        {
-            SWLOG_INFO("XCONF Download Success\n");
-            json_res = processJsonResponse(&response, cur_img_detail.cur_img_name, device_info.model, device_info.maint_status);
-            SWLOG_INFO("processJsonResponse returned %d\n", json_res);
-            if (0 == (strncmp(response.cloudProto, "tftp", 4))) {
-                proto = 0;
-            }
-            if ((proto == 1) && (json_res == 0)) {
-                ret_curl_code = checkTriggerUpgrade(&response, device_info.model);
+        /* Direct CDN path: RFC-gated, uses per-artifact orchestration */
+        if (isDirectCDNEnabled()) {
+            SWLOG_INFO("Direct CDN mode enabled, calling DirectCDNDownload\n");
+            ret_curl_code = DirectCDNDownload(&response, cur_img_detail.cur_img_name,
+                                              &device_info, server_type, &http_code);
+            /* DirectCDNDownload already performs JSON parsing/validation internally */
+            json_res = (ret_curl_code == 0) ? 0 : -1;
+            SWLOG_INFO("DirectCDNDownload returned %d\n", ret_curl_code);
+        } else {
+            /* Legacy path: XConf query + sequential download (unchanged) */
+            ret_curl_code = MakeXconfComms( &response, server_type, &http_code );
 
-                char *msg = printCurlError(ret_curl_code);
-                if (msg != NULL) {
-                    SWLOG_INFO("curl return code =%d and error message=%s\n", ret_curl_code, msg);
-                    t2CountNotify("CurlRet_split", ret_curl_code);
+            SWLOG_INFO("XCONF Download completed with curl code:%d\n", ret_curl_code);
+            if( ret_curl_code == 0 && http_code == 200)
+            {
+                SWLOG_INFO("XCONF Download Success\n");
+                ret_curl_code = processLegacyXconfResponse(&response, &json_res);
+                if ((proto == 1) && (json_res == 0)) {
+
+                    char *msg = printCurlError(ret_curl_code);
+                    if (msg != NULL) {
+                        SWLOG_INFO("curl return code =%d and error message=%s\n", ret_curl_code, msg);
+                        t2CountNotify("CurlRet_split", ret_curl_code);
+                    }
+                    SWLOG_INFO("rdkvfwupgrader daemon exit curl code: %d\n", ret_curl_code);
                 }
-                SWLOG_INFO("rdkvfwupgrader daemon exit curl code: %d\n", ret_curl_code);
-            } else if (proto == 0) {    // tftp = 0
-               SWLOG_INFO("tftp protocol support not present.\n");
+            }else {
+                SWLOG_INFO("XCONF Download Fail\n");
             }
-            else {
-               SWLOG_INFO("Invalid JSON Response.\n");
-            }
-	}else {
-            SWLOG_INFO("XCONF Download Fail\n");
-	}
+        }
     }
     if (init_validate_status == INITIAL_VALIDATION_DWNL_INPROGRESS){
         if (!(strncmp(device_info.maint_status, "true", 4))) {
@@ -1138,6 +1450,14 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (ret_curl_code == RDKV_UPGRADE_ERROR_STATE_RED) {
+        FILE *state_red_fp = fopen(STATEREDFLAG, "w");
+        if (state_red_fp != NULL) {
+            fclose(state_red_fp);
+        } else {
+            SWLOG_ERROR("%s: failed to create %s\n", __FUNCTION__, STATEREDFLAG);
+        }
+    }
     uninitialize(init_validate_status);
     exit(ret_curl_code);
 }
