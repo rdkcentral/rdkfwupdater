@@ -102,6 +102,17 @@ rdkfw_main_gtest_LDADD = $(COMMON_LDADD)
 rdkfw_main_gtest_CXXFLAGS = $(COMMON_CXXFLAGS)
 rdkfw_main_gtest_CFLAGS = $(COMMON_CXXFLAGS)
 
+bin_PROGRAMS += rdkfw_cleanup_download_gtest
+rdkfw_cleanup_download_gtest_SOURCES = rdkfw_cleanup_download_gtest.cpp \
+    miscellaneous_mock.cpp \
+    ./mocks/deviceutils_mock.cpp \
+    ./mocks/interface_mock.cpp \
+    ../src/rdkv_upgrade.c
+rdkfw_cleanup_download_gtest_CPPFLAGS = $(COMMON_CPPFLAGS) -DGTEST_BASIC -DGTEST_CLEANUP_DOWNLOAD
+rdkfw_cleanup_download_gtest_LDADD = $(COMMON_LDADD)
+rdkfw_cleanup_download_gtest_CXXFLAGS = $(COMMON_CXXFLAGS)
+rdkfw_cleanup_download_gtest_CFLAGS = $(COMMON_CXXFLAGS)
+
 rdkfw_interface_gtest_CPPFLAGS = $(COMMON_CPPFLAGS)
 rdkfw_interface_gtest_LDADD = $(COMMON_LDADD)
 rdkfw_interface_gtest_CXXFLAGS = $(COMMON_CXXFLAGS)
