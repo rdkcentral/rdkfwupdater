@@ -49,6 +49,7 @@ public:
 MockDownloadFileOps* global_mockdownloadfileops_ptr;
 
 extern "C" {
+#ifndef GTEST_CLEANUP_DOWNLOAD
     int downloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl) {
         return global_mockdownloadfileops_ptr->downloadFile(context->server_type, context->artifactLocationUrl, context->dwlloc, context->pPostFields, httpCode);
     }
@@ -56,6 +57,7 @@ extern "C" {
     int codebigdownloadFile(const RdkUpgradeContext_t* context, int *httpCode, void **curl) {
         return global_mockdownloadfileops_ptr->codebigdownloadFile(context->server_type, context->artifactLocationUrl, context->dwlloc, context->pPostFields, httpCode);
     }
+#endif
 }
 
 class MockExternal {
