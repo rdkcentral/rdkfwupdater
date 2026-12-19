@@ -19,6 +19,9 @@ export top_srcdir=`pwd`
 RESULT_DIR="/tmp/l2_test_report"
 mkdir -p "$RESULT_DIR"
 
+# These shared pytest files enable preload only for the dedicated profiling runner.
+unset RDKFW_L2_MEMINSIGHT_RUNNER
+
 
 # Ensure debug.ini exists and only add the entry once
 ls /usr/local/etc | grep -nri "debug.ini"

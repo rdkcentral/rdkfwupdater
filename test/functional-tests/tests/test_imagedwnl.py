@@ -56,7 +56,8 @@ def test_dwnl_firmware_test():
     route_file = Path("/tmp/pdri_image_file")
     route_file.touch(exist_ok=True)
     write_on_file("/tmp/pdri_image_file", "ABCD_PDRI_img")
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     assert result.returncode == 0
 
 @pytest.mark.run(order=2)
@@ -69,7 +70,8 @@ def test_rdm_trigger_check():
 
 @pytest.mark.run(order=3)
 def test_waiting_for_reboot():
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     assert result.returncode == 1
 
 @pytest.mark.run(order=4)
@@ -79,7 +81,8 @@ def test_flash_fail():
     route_file.touch(exist_ok=True)
     write_on_file("/lib/rdk/imageFlasher.sh", "#!/bin/bash\nexit 1")
     os.chmod(route_file, 0o777)
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     remove_file("/lib/rdk/imageFlasher.sh")
     route_file = Path("/lib/rdk/imageFlasher.sh")
     route_file.touch(exist_ok=True)
@@ -92,7 +95,8 @@ def test_http_404():
     remove_file("/tmp/.xconfssrdownloadurl")
     rename_file(SWUPDATE_CONF_FILE, BKUP_SWUPDATE_CONF_FILE)
     rename_file(ERR_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     remove_file("/tmp/fw_preparing_to_reboot")
     rename_file(SWUPDATE_CONF_FILE, ERR_SWUPDATE_CONF_FILE)
     rename_file(BKUP_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
@@ -117,7 +121,8 @@ def test_no_upgrade():
     version_file = Path("/version.txt")
     version_file.touch(exist_ok=True)
     write_on_file("/version.txt", "imagename:ABCD_firmware_test.bin")
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     remove_file("/tmp/fw_preparing_to_reboot")
     remove_file("/tmp/currently_running_image_name")
     remove_file("/opt/cdl_flashed_file_name")
@@ -133,7 +138,8 @@ def test_delay_dwnl():
     write_on_file("/tmp/pdri_image_file", "ABCD_PDRI_firmware_test.bin")
     rename_file(SWUPDATE_CONF_FILE, BKUP_SWUPDATE_CONF_FILE)
     rename_file(DELAYDWNL_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     rename_file(SWUPDATE_CONF_FILE, DELAYDWNL_SWUPDATE_CONF_FILE)
     rename_file(BKUP_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
     remove_file("/tmp/fw_preparing_to_reboot")
@@ -155,7 +161,8 @@ def test_rebooten_dwnl():
     write_on_file("/tmp/pdri_image_file", "ABCD_PDRI_firmware_test.bin")
     rename_file(SWUPDATE_CONF_FILE, BKUP_SWUPDATE_CONF_FILE)
     rename_file(REBOOT_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
-    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE)
+    result = subprocess.run(['rdkvfwupgrader', '0', '1'], stdout=subprocess.PIPE,
+                            env=meminsight_environment())
     rename_file(SWUPDATE_CONF_FILE, REBOOT_SWUPDATE_CONF_FILE)
     rename_file(BKUP_SWUPDATE_CONF_FILE, SWUPDATE_CONF_FILE)
     remove_file("/tmp/fw_preparing_to_reboot")

@@ -17,10 +17,38 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 
 RDKFW_PATH: str = "/usr/bin/rdkvfwupgrader"
+
+
+def meminsight_environment():
+    environment = os.environ.copy()
+    if environment.get("RDKFW_L2_MEMINSIGHT_RUNNER") != "true":
+        return environment
+    executable = shutil.which("rdkvfwupgrader")
+    if executable is None:
+        raise FileNotFoundError("MemInsight target rdkvfwupgrader was not found in PATH")
+    binary = Path(environment.get("MEMINSIGHT_BIN", "/usr/local/bin/meminsight")).resolve(strict=True)
+    library = Path(environment.get(
+        "MEMINSIGHT_LIBRARY", "/usr/local/lib/libmeminsight_standalone.so")).resolve(strict=True)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise PermissionError(f"MemInsight binary is not executable: {binary}")
+    if not library.is_file():
+        raise ValueError(f"MemInsight library is not a regular file: {library}")
+    output = Path(environment.get("MEMINSIGHT_OUTPUT", "/tmp/meminsight-reports")).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    preload = environment.get("LD_PRELOAD", "").replace(":", " ").split()
+    if str(library) not in preload:
+        preload.append(str(library))
+    environment.update(LD_PRELOAD=" ".join(preload),
+                       MEMINSIGHT_TARGET=str(Path(executable).resolve(strict=True)),
+                       MEMINSIGHT_BIN=str(binary), MEMINSIGHT_OUTPUT=str(output))
+    return environment
+
+
 SWUPDATE_LOG_FILE: str = "/opt/logs/swupdate.txt"
 SWUPDATE_CONF_FILE: str = "/opt/swupdate.conf"
 BKUP_SWUPDATE_CONF_FILE: str = "/opt/bk_swupdate.conf"
