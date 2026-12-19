@@ -640,6 +640,19 @@ size_t GetRemoteInfo( char *pRemoteInfo, size_t szBufSize )
     if( pRemoteInfo != NULL )
     {
         *pRemoteInfo = 0;
+		for (int i = 0; i < 3; i++)
+		{
+		    if( (filePresentCheck( PERIPHERAL_JSON_FILE ) == RDK_API_SUCCESS) )
+		    {
+			    SWLOG_INFO("File present:%s\n", PERIPHERAL_JSON_FILE);
+				break;
+		    }
+		    else
+		    {
+			    SWLOG_INFO("File not present retry:%d after 5 seconds:%s\n", i, PERIPHERAL_JSON_FILE);
+				sleep(5);
+		    }
+		}
         pJsonStr = GetJson( PERIPHERAL_JSON_FILE );
         if( pJsonStr != NULL )
         {
@@ -707,6 +720,19 @@ size_t GetRemoteVers( char *pRemoteVers , size_t szBufSize )
     if( pRemoteVers  != NULL )
     {
         *pRemoteVers  = 0;
+		for (int i = 0; i < 3; i++)
+		{
+		    if( (filePresentCheck( PERIPHERAL_JSON_FILE ) == RDK_API_SUCCESS) )
+		    {
+			    SWLOG_INFO("File present:%s\n", PERIPHERAL_JSON_FILE);
+				break;
+		    }
+		    else
+		    {
+			    SWLOG_INFO("File not present retry:%d after 5 seconds:%s\n", i, PERIPHERAL_JSON_FILE);
+				sleep(5);
+		    }
+		}
         pJsonStr = GetJson( PERIPHERAL_JSON_FILE );
         if( pJsonStr != NULL )
         {
