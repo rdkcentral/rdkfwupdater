@@ -26,7 +26,7 @@ RDKFW_PATH: str = "/usr/bin/rdkvfwupgrader"
 
 def meminsight_environment():
     environment = os.environ.copy()
-    if environment.get("ENABLE_MEMINSIGHT_STANDALONE") != "true":
+    if environment.get("RDKFW_L2_MEMINSIGHT_RUNNER") != "true":
         return environment
     executable = shutil.which("rdkvfwupgrader")
     if executable is None:

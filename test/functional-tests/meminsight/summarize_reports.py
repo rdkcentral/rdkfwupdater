@@ -73,7 +73,10 @@ def summarize(root):
                          "- | - | - | - | - | - |")
         for name, samples in sorted(processes.items()):
             rss, pss = samples["rss"], samples["pss"]
-            values = [min(pss), max(pss), mean(pss), min(rss), max(rss), mean(rss)]
+            values = [
+                min(pss), max(pss), f"{mean(pss):.2f}",
+                min(rss), max(rss), f"{mean(rss):.2f}",
+            ]
             cells = [escape_cell(folder.name), escape_cell(name), str(len(rss))]
             cells.extend(str(value) for value in values)
             lines.append("| " + " | ".join(cells) + " |")

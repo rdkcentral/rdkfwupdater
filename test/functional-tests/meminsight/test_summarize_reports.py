@@ -28,12 +28,12 @@ class SummaryTests(unittest.TestCase):
                     "12,updater,100,30,0,0,0,0,0,0,0\n"
                     "13,daemon,0,0,0,0,0,0,0,0,0\n"
                     "0,Total,9999,9999,0,0,0,0,0,0,0\n")
-        self.report("run-a", "two.csv", "12,updater,201,51,0,0,0,0,0,0,0\n")
+        self.report("run-a", "two.csv", "12,updater,202,52,0,0,0,0,0,0,0\n")
         self.report("run-b", "one.csv", "20,updater,900,800,0,0,0,0,0,0,0\n")
         result = summarize(self.root)
-        self.assertIn("| run-a | updater | 2 | 30 | 51 | 40.5 | 100 | 201 | 150.5 |", result)
-        self.assertIn("| run-a | daemon | 1 | 0 | 0 | 0 | 0 | 0 | 0 |", result)
-        self.assertIn("| run-b | updater | 1 | 800 | 800 | 800 | 900 | 900 | 900 |", result)
+        self.assertIn("| run-a | updater | 2 | 30 | 52 | 41.00 | 100 | 202 | 151.00 |", result)
+        self.assertIn("| run-a | daemon | 1 | 0 | 0 | 0.00 | 0 | 0 | 0.00 |", result)
+        self.assertIn("| run-b | updater | 1 | 800 | 800 | 800.00 | 900 | 900 | 900.00 |", result)
         self.assertNotIn("9999", result)
 
     def test_nested_samples_and_empty_folder_are_explicit(self):
@@ -48,14 +48,14 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("WARNING:", warnings.getvalue())
 
     def test_average_uses_every_sample_not_the_middle_value(self):
-        for index, (rss, pss) in enumerate(((0, 0), (30, 10), (240, 80))):
+        for index, (rss, pss) in enumerate(((0, 0), (31, 11), (240, 80))):
             self.report("run", f"{index}.csv",
                         f"12,updater,{rss},{pss},0,0,0,0,0,0,0\n")
         result = summarize(self.root)
         self.assertIn("PSS average", result)
         self.assertIn("RSS average", result)
         self.assertNotIn("median", result)
-        self.assertIn("| run | updater | 3 | 0 | 80 | 30 | 0 | 240 | 90 |", result)
+        self.assertIn("| run | updater | 3 | 0 | 80 | 30.33 | 0 | 240 | 90.33 |", result)
 
     def test_invalid_csv_and_missing_directory_fail_explicitly(self):
         with self.assertRaisesRegex(ValueError, "does not exist"):

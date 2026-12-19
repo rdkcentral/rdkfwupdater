@@ -75,7 +75,7 @@ else
     exit 1
 fi
 
-export ENABLE_MEMINSIGHT_STANDALONE=true
+export RDKFW_L2_MEMINSIGHT_RUNNER=true
 export MEMINSIGHT_BIN=/usr/local/bin/meminsight
 export MEMINSIGHT_LIBRARY=/usr/local/lib/libmeminsight_standalone.so
 export MEMINSIGHT_OUTPUT="${MEMINSIGHT_OUTPUT:-/tmp/meminsight-reports}"
